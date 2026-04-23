@@ -35,6 +35,7 @@ import android.os.UserHandle
 import android.provider.Settings.Secure.LOCK_SCREEN_ALLOW_PRIVATE_NOTIFICATIONS
 import android.provider.Settings.Secure.LOCK_SCREEN_SHOW_NOTIFICATIONS
 import android.provider.Settings.Secure.LOCK_SCREEN_WEATHER_ENABLED
+import android.provider.Settings.Secure.MEDIA_CONTROLS_LOCK_SCREEN
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.View
@@ -144,10 +145,12 @@ constructor(
 
     private val regionSamplingEnabled = featureFlags.isEnabled(Flags.REGION_SAMPLING)
     private var showNotifications = false
+    private var showMediaControls = false
     private var showSensitiveContentForCurrentUser = false
     private var showSensitiveContentForManagedUser = false
     private var managedUserHandle: UserHandle? = null
     private var mSplitShadeEnabled = false
+    private var storedMediaTarget: SmartspaceTarget? = null
     var mediaTarget: SmartspaceTarget? = null
         private set
 
@@ -552,6 +555,12 @@ constructor(
             UserHandle.USER_ALL,
         )
         secureSettings.registerContentObserverForUserAsync(
+            secureSettings.getUriFor(MEDIA_CONTROLS_LOCK_SCREEN),
+            true,
+            settingsObserver,
+            UserHandle.USER_ALL,
+        )
+        secureSettings.registerContentObserverForUserAsync(
             secureSettings.getUriFor(LOCK_SCREEN_WEATHER_ENABLED),
             true,
             settingsObserver,
@@ -596,7 +605,12 @@ constructor(
     }
 
     fun setMediaTarget(target: SmartspaceTarget?) {
-        val filteredTarget = target?.takeIf { isTargetAllowed(it) }
+        storedMediaTarget = target
+        updateMediaTarget()
+    }
+
+    private fun updateMediaTarget() {
+        val filteredTarget = storedMediaTarget?.takeIf { showMediaControls && isTargetAllowed(it) }
         mediaTarget = filteredTarget
         smartspaceViews.forEach { it.setMediaTarget(filteredTarget) }
     }
@@ -739,6 +753,9 @@ constructor(
         showNotifications =
             secureSettings.getIntForUser(LOCK_SCREEN_SHOW_NOTIFICATIONS, 0, userTracker.userId) == 1
 
+        showMediaControls =
+            secureSettings.getBoolForUser(MEDIA_CONTROLS_LOCK_SCREEN, true, userTracker.userId)
+
         showSensitiveContentForCurrentUser =
             secureSettings.getIntForUser(
                 LOCK_SCREEN_ALLOW_PRIVATE_NOTIFICATIONS,
@@ -757,6 +774,8 @@ constructor(
                 ) == 1
         }
 
+        // Update the media target in case media controls setting changes.
+        updateMediaTarget()
         if (currentTargets.isNotEmpty()) publishTargets(currentTargets)
         session?.requestSmartspaceUpdate()
     }
