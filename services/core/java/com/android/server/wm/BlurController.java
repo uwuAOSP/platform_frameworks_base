@@ -50,6 +50,13 @@ final class BlurController {
     private boolean mDisabledByThermal;
     private boolean mBlurDisabledSetting;
     private boolean mTunnelModeEnabled = false;
+    private static final String FORCE_WINDOW_BLUR = "uwu_force_window_blur";
+    private boolean mForceWindowBlur;
+
+    private boolean isForceWindowBlurEnabled() {
+        return Settings.Global.getInt(mContext.getContentResolver(),
+                FORCE_WINDOW_BLUR, 0) == 1;
+    }
 
     private TunnelModeEnabledListener mTunnelModeListener =
             new TunnelModeEnabledListener(Runnable::run) {
@@ -91,6 +98,16 @@ final class BlurController {
                     }
                 });
         mBlurDisabledSetting = getBlurDisabledSetting();
+        context.getContentResolver().registerContentObserver(
+                Settings.Global.getUriFor(FORCE_WINDOW_BLUR), false,
+                new ContentObserver(null) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        mForceWindowBlur = isForceWindowBlurEnabled();
+                        updateBlurEnabled();
+                    }
+                });
+        mForceWindowBlur = isForceWindowBlurEnabled();
 
         powerManager.addThermalStatusListener((status) -> {
             mDisabledByThermal = status >= THERMAL_STATUS_SEVERE;
@@ -121,7 +138,8 @@ final class BlurController {
     private void updateBlurEnabled() {
         synchronized (mLock) {
             final boolean newEnabled = CROSS_WINDOW_BLUR_SUPPORTED && !mBlurDisabledSetting
-                    && !mInPowerSaveMode && !mTunnelModeEnabled && !mDisabledByThermal;
+                    && !mTunnelModeEnabled
+                    && (mForceWindowBlur || (!mInPowerSaveMode && !mDisabledByThermal));
             if (mBlurEnabled == newEnabled) {
                 return;
             }
