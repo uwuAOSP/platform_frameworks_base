@@ -27,6 +27,7 @@ import com.android.internal.widget.NotificationRowIconView.ICON_TYPE_SMALL_ICON
 import com.android.internal.widget.NotificationRowIconView.IconType
 import com.android.internal.widget.NotificationRowIconView.NotificationIconProvider
 import com.android.systemui.notifications.content.icon.AppIconProvider
+import com.android.systemui.statusbar.notification.icon.NotificationIconFallbacks
 import com.android.systemui.statusbar.notification.icon.NotificationSmallIconUtils
 import com.android.systemui.statusbar.notification.row.ExpandableNotificationRow
 import com.android.systemui.statusbar.notification.row.NotifRemoteViewsFactory
@@ -83,14 +84,15 @@ constructor(
                 }
             }
         }
+        val iconFallbacks = NotificationIconFallbacks.getInstance()
+        val needsFallback by lazy {
+            iconFallbacks.needsFallback(sbn.notification.smallIcon, context, sbn.packageName)
+        }
         return object : NotificationIconProvider {
             @IconType
             override fun getIconType(): Int {
                 var iconType = when {
-                    NotificationSmallIconUtils.needsLauncherMonochrome(
-                        sbn.notification.smallIcon,
-                        context,
-                    ) -> ICON_TYPE_SMALL_ICON
+                    needsFallback -> ICON_TYPE_SMALL_ICON
                     iconStyleProvider.shouldShowAppIcon(sbn, context) -> ICON_TYPE_LAUNCHER_ICON
                     else -> ICON_TYPE_SMALL_ICON
                 }
@@ -107,13 +109,8 @@ constructor(
             }
 
             override fun getSmallIconOverride(): android.graphics.drawable.Icon? {
-                if (!NotificationSmallIconUtils.needsLauncherMonochrome(
-                        sbn.notification.smallIcon,
-                        context,
-                    )
-                ) {
-                    return null
-                }
+                if (!needsFallback) return null
+                iconFallbacks.getIcon(sbn.packageName)?.let { return it }
                 val launcherIcon =
                     appIconProvider.getOrFetchAppIcon(
                         packageName = sbn.packageName,

@@ -26,7 +26,39 @@ internal object NotificationSmallIconUtils {
         return runCatching {
             val drawable = icon.loadDrawable(context) ?: return false
             if (drawable is AdaptiveIconDrawable && drawable.monochrome != null) return false
-            !ContrastColorUtil.getInstance(context).isGrayscaleIcon(context, icon)
+            // The icon may reference another package's resource table.
+            !ContrastColorUtil.getInstance(context).isGrayscaleIcon(drawable)
+        }.getOrDefault(false)
+    }
+
+    /** Detect a filled rectangular mask even when its RGB values are already grayscale. */
+    fun isOpaqueBlock(icon: Icon?, context: Context): Boolean {
+        if (icon == null) return false
+        return runCatching {
+            val source = icon.loadDrawable(context) ?: return false
+            if (source is AdaptiveIconDrawable && source.monochrome != null) return false
+            val size = 32
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            source.setBounds(0, 0, size, size)
+            source.draw(Canvas(bitmap))
+            var left = size
+            var top = size
+            var right = -1
+            var bottom = -1
+            var opaque = 0
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    if (Color.alpha(bitmap.getPixel(x, y)) < 224) continue
+                    left = minOf(left, x)
+                    top = minOf(top, y)
+                    right = maxOf(right, x)
+                    bottom = maxOf(bottom, y)
+                    opaque++
+                }
+            }
+            val width = right - left + 1
+            val height = bottom - top + 1
+            width >= size / 2 && height >= size / 2 && opaque * 100 >= width * height * 96
         }.getOrDefault(false)
     }
 

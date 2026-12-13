@@ -93,6 +93,7 @@ constructor(
     private var launcherPeopleAvatarIconJobs: ConcurrentHashMap<String, Job> =
         ConcurrentHashMap<String, Job>()
 
+    private val iconFallbacks = NotificationIconFallbacks.getInstance()
     private val launcherMonochromeIcons = ConcurrentHashMap<String, CachedMonochromeIcon>()
     private val completedMonochromeIconChecks = ConcurrentHashMap<String, Icon>()
     private val pendingMonochromeIconChecks = ConcurrentHashMap<String, Icon>()
@@ -412,12 +413,16 @@ constructor(
             val replacement =
                 withContext(bgCoroutineContext) {
                     runCatching {
-                        if (!NotificationSmallIconUtils.needsLauncherMonochrome(
+                        if (!iconFallbacks.needsFallback(
                                 sourceIcon,
                                 shadeContext,
+                                entry.sbn.packageName,
                             )
                         ) {
                             return@runCatching null
+                        }
+                        iconFallbacks.getIcon(entry.sbn.packageName)?.let {
+                            return@runCatching it
                         }
                         val launcherIcon =
                             appIconProvider.getOrFetchAppIcon(
@@ -625,7 +630,7 @@ constructor(
     ): Boolean {
         val usedInSensitiveContext =
             iconView === entry.icons.shelfIcon || iconView === entry.icons.aodIcon
-        val isSmallIcon = iconDescriptor.icon.equals(entry.sbn.notification.smallIcon)
+        val isSmallIcon = iconDescriptor.type == StatusBarIcon.Type.NotifSmallIcon
         return isImportantConversation(entry) &&
             !isSmallIcon &&
             (!usedInSensitiveContext || !entry.isSensitive.value)
