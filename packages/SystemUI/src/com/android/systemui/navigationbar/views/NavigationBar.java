@@ -36,7 +36,6 @@ import static android.view.WindowManagerPolicyConstants.NAV_BAR_MODE_GESTURAL;
 
 import static com.android.internal.config.sysui.SystemUiDeviceConfigFlags.HOME_BUTTON_LONG_PRESS_DURATION_MS;
 import static com.android.systemui.LauncherProxyService.LauncherProxyListener;
-import static com.android.systemui.navigationbar.NavBarHelper.transitionMode;
 import static com.android.systemui.shared.recents.utilities.Utilities.isLargeScreen;
 import static com.android.systemui.shared.rotation.RotationButtonController.DEBUG_ROTATION;
 import static com.android.systemui.shared.statusbar.phone.BarTransitions.MODE_OPAQUE_DARK;
@@ -1218,7 +1217,7 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
 
     /** Restores the appearance and the transient saved state to {@link NavigationBar}. */
     public void restoreAppearanceAndTransientState() {
-        final int transitionMode = transitionMode(mTransientShown, mAppearance);
+        final int transitionMode = getTransitionModeForAppearance(mAppearance);
         mTransitionMode = transitionMode;
         checkNavBarModes();
         if (mAutoHideController != null) {
@@ -1241,7 +1240,7 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
         boolean nbModeChanged = false;
         if (mAppearance != appearance) {
             mAppearance = appearance;
-            nbModeChanged = updateTransitionMode(transitionMode(mTransientShown, appearance));
+            nbModeChanged = updateTransitionMode(getTransitionModeForAppearance(appearance));
         }
         if (mLightBarController != null) {
             mLightBarController.onNavigationBarAppearanceChanged(appearance, nbModeChanged,
@@ -1291,9 +1290,13 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
     private void handleTransientChanged() {
         mEdgeBackGestureHandler.onNavBarTransientStateChanged(mTransientShown);
 
-        final int transitionMode = transitionMode(mTransientShown, mAppearance);
-        if (updateTransitionMode(transitionMode) && mLightBarController != null) {
-            mLightBarController.onNavigationBarModeChanged(transitionMode);
+        final int transitionMode = getTransitionModeForAppearance(mAppearance);
+        if (updateTransitionMode(transitionMode)) {
+            if (mLightBarController != null) {
+                mLightBarController.onNavigationBarModeChanged(transitionMode);
+            }
+        } else if (mTransientShown && mAutoHideController != null) {
+            mAutoHideController.touchAutoHide();
         }
     }
 
@@ -1750,6 +1753,15 @@ public class NavigationBar extends ViewController<NavigationBarView> implements 
             mAutoHideController.setNavigationBar(mAutoHideUiElement);
         }
         mView.setAutoHideController(autoHideController);
+    }
+
+    private @TransitionMode int getTransitionModeForAppearance(int appearance) {
+        if (mTransientShown && android.provider.Settings.Secure.getIntForUser(
+                mContext.getContentResolver(), "uwu_transparent_transient_bars", 0,
+                android.os.UserHandle.USER_CURRENT) == 1) {
+            return BarTransitions.MODE_TRANSPARENT;
+        }
+        return NavBarHelper.transitionMode(mTransientShown, appearance);
     }
 
     private boolean isTransientShown() {

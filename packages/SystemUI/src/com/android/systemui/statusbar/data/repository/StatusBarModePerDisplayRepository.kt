@@ -16,7 +16,11 @@
 
 package com.android.systemui.statusbar.data.repository
 
+import android.content.Context
 import android.content.res.Configuration
+import android.os.UserHandle
+import android.provider.Settings
+import com.android.systemui.dagger.qualifiers.Application
 import android.graphics.Rect
 import android.view.InsetsFlags
 import android.view.ViewDebug
@@ -136,6 +140,7 @@ constructor(
     private val desktopMode: Optional<DesktopMode>,
     @Background private val bgExecutor: Executor,
     @DisplayAware private val configurationInteractor: ConfigurationInteractor,
+    @Application private val context: Context,
 ) : StatusBarModePerDisplayRepository, SystemUIDisplaySubcomponent.LifecycleListener, Dumpable {
 
     private val useOpaqueBackground =
@@ -373,6 +378,9 @@ constructor(
         isNightMode: Boolean,
     ): StatusBarMode {
         return when {
+            isTransientShown && Settings.Secure.getIntForUser(
+                context.contentResolver, "uwu_transparent_transient_bars", 0, UserHandle.USER_CURRENT,
+            ) == 1 -> StatusBarMode.TRANSPARENT
             Flags.opaqueStatusBar() && useOpaqueBackground ->
                 if (isNightMode) {
                     StatusBarMode.OPAQUE_DARK
