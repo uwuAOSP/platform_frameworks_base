@@ -91,6 +91,7 @@ class StatusBarModeRepositoryImplTest : SysuiTestCase() {
             Optional.of(desktopMode),
             Executor { it.run() },
             kosmos.configurationInteractor,
+            context,
         )
     }
 

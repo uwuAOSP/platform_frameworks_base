@@ -606,7 +606,7 @@ public class TaskbarDelegate implements CommandQueue.Callbacks,
         if (mAppearance != appearance) {
             mAppearance = appearance;
             nbModeChanged = updateTransitionMode(
-                    transitionMode(mTaskbarTransientShowing, appearance));
+                    getTransitionModeForAppearance(appearance));
         }
         mLightBarController.onNavigationBarAppearanceChanged(appearance, nbModeChanged,
                 mTransitionMode, navbarColorManagedByIme);
@@ -691,12 +691,23 @@ public class TaskbarDelegate implements CommandQueue.Callbacks,
         }
     }
 
+    private @TransitionMode int getTransitionModeForAppearance(int appearance) {
+        if (mTaskbarTransientShowing && android.provider.Settings.Secure.getIntForUser(
+                mContext.getContentResolver(), "uwu_transparent_transient_bars", 0,
+                android.os.UserHandle.USER_CURRENT) == 1) {
+            return BarTransitions.MODE_TRANSPARENT;
+        }
+        return transitionMode(mTaskbarTransientShowing, appearance);
+    }
+
     private void onTransientStateChanged() {
         mEdgeBackGestureHandler.onNavBarTransientStateChanged(mTaskbarTransientShowing);
 
-        final int transitionMode = transitionMode(mTaskbarTransientShowing, mAppearance);
+        final int transitionMode = getTransitionModeForAppearance(mAppearance);
         if (updateTransitionMode(transitionMode)) {
             mLightBarController.onNavigationBarModeChanged(transitionMode);
+        } else if (mTaskbarTransientShowing && mAutoHideController != null) {
+            mAutoHideController.touchAutoHide();
         }
     }
 
