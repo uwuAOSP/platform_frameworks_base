@@ -172,7 +172,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.uwuaosp.systemui.qsstyle.LocalMorphBrightnessSlider
 import org.uwuaosp.systemui.qsstyle.LocalQSTileStyle
+import org.uwuaosp.systemui.qsstyle.MorphVerticalBrightnessSlider
 import org.uwuaosp.systemui.qsstyle.rememberQsBrightnessSettings
 
 @SuppressLint("ValidFragment")
@@ -743,12 +745,28 @@ constructor(
                             }
                         }
                         .let { state -> { state.value } }
+                val morphSlider: (@Composable ContentScope.(Modifier) -> Unit)? =
+                    if (tileStyle.isMorph && viewModel.isBrightnessSliderVisible) {
+                        { sliderModifier ->
+                            AlwaysDarkMode {
+                                MorphVerticalBrightnessSlider(
+                                    viewModel =
+                                        viewModel.containerViewModel.brightnessSliderViewModel,
+                                    modifier = sliderModifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    }
                 val Tiles =
                     @Composable {
-                        QuickQuickSettings(
-                            viewModel = viewModel.quickQuickSettingsViewModel,
-                            listening = isListening,
-                        )
+                        CompositionLocalProvider(LocalMorphBrightnessSlider provides morphSlider) {
+                            QuickQuickSettings(
+                                viewModel = viewModel.quickQuickSettingsViewModel,
+                                listening = isListening,
+                            )
+                        }
                     }
                 val Media =
                     @Composable {
@@ -879,16 +897,35 @@ constructor(
                                     }
                                 }
                                 .let { state -> { state.value } }
+                        val tileStyle = LocalQSTileStyle.current
+                        val morphSlider: (@Composable ContentScope.(Modifier) -> Unit)? =
+                            if (tileStyle.isMorph && viewModel.isBrightnessSliderVisible) {
+                                { sliderModifier ->
+                                    AlwaysDarkMode {
+                                        MorphVerticalBrightnessSlider(
+                                            viewModel =
+                                                containerViewModel.brightnessSliderViewModel,
+                                            modifier = sliderModifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            }
                         val TileGrid =
                             @Composable {
                                 Box {
                                     GridAnchor()
 
-                                    TileGrid(
-                                        viewModel = containerViewModel.tileGridViewModel,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        listening = isListening,
-                                    )
+                                    CompositionLocalProvider(
+                                        LocalMorphBrightnessSlider provides morphSlider
+                                    ) {
+                                        TileGrid(
+                                            viewModel = containerViewModel.tileGridViewModel,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            listening = isListening,
+                                        )
+                                    }
                                 }
                             }
                         val Media =
@@ -918,7 +955,9 @@ constructor(
                         ) {
                             QuickSettingsLayout(
                                 brightness =
-                                    if (viewModel.isBrightnessSliderVisible) {
+                                    if (
+                                        viewModel.isBrightnessSliderVisible && !tileStyle.isMorph
+                                    ) {
                                         {
                                             Element(
                                                 Elements.BrightnessSlider,

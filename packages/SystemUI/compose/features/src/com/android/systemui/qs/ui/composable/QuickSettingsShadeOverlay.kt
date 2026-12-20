@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -41,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -129,6 +131,8 @@ import dagger.Lazy
 import javax.inject.Inject
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
+import org.uwuaosp.systemui.qsstyle.LocalMorphBrightnessSlider
+import org.uwuaosp.systemui.qsstyle.MorphVerticalBrightnessSlider
 import org.uwuaosp.systemui.qsstyle.rememberQsBrightnessSettings
 
 @SysUISingleton
@@ -375,9 +379,11 @@ private fun ContentScope.QuickSettingsLayout(
     // here because the composition local is not guaranteed to reach this isolated overlay scope.
     val tileStyle by qsContainerViewModel.brightnessSliderViewModel.tileStyleFlow.collectAsState()
     val circular = tileStyle.isCircular
+    val morph = tileStyle.isMorph
     val brightnessSettings = rememberQsBrightnessSettings()
     val brightnessAtTop = brightnessSettings.sliderAtTop
     val showBrightnessSlider = brightnessSettings.showSlider != 0
+    val showHorizontalBrightnessSlider = showBrightnessSlider && !morph
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier.padding(horizontal = QuickSettingsShade.Dimensions.HorizontalPadding),
@@ -477,7 +483,7 @@ private fun ContentScope.QuickSettingsLayout(
                     }
                 }
 
-            if (showBrightnessSlider && brightnessAtTop) BrightnessSlider()
+            if (showHorizontalBrightnessSlider && brightnessAtTop) BrightnessSlider()
 
             if (volumeSliderViewModel != null) {
                 val volumeSliderState by volumeSliderViewModel.slider.collectAsStateWithLifecycle()
@@ -539,13 +545,35 @@ private fun ContentScope.QuickSettingsLayout(
 
             VerticalSeparator(QuickSettingsShade.Dimensions.VerticalPadding)
 
+            val showMorphSlider = morph && qsContainerViewModel.isBrightnessSliderVisible
+            val morphSlider: (@Composable ContentScope.(Modifier) -> Unit)? =
+                if (showMorphSlider) {
+                    { sliderModifier ->
+                        MorphVerticalBrightnessSlider(
+                            viewModel = qsContainerViewModel.brightnessSliderViewModel,
+                            modifier =
+                                sliderModifier
+                                    .fillMaxSize()
+                                    .systemGestureExclusionInShade(
+                                        enabled = {
+                                            layoutState.transitionState is TransitionState.Idle
+                                        }
+                                    ),
+                        )
+                    }
+                } else {
+                    null
+                }
+
             GridAnchor()
-            TileGrid(
-                viewModel = qsContainerViewModel.tileGridViewModel,
-                modifier = Modifier.fillMaxWidth(),
-                enableRevealEffect = TileRevealFlag.isEnabled,
-            )
-            if (showBrightnessSlider && !brightnessAtTop) {
+            CompositionLocalProvider(LocalMorphBrightnessSlider provides morphSlider) {
+                TileGrid(
+                    viewModel = qsContainerViewModel.tileGridViewModel,
+                    modifier = Modifier.fillMaxWidth(),
+                    enableRevealEffect = TileRevealFlag.isEnabled,
+                )
+            }
+            if (showHorizontalBrightnessSlider && !brightnessAtTop) {
                 VerticalSeparator(QuickSettingsShade.Dimensions.VerticalPadding)
                 BrightnessSlider()
             }

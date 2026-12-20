@@ -65,6 +65,7 @@ import com.android.systemui.shade.ui.composable.LocalDualShadePaging
 import com.android.systemui.shade.ui.composable.dualShadePart
 import javax.inject.Inject
 import kotlin.math.abs
+import org.uwuaosp.systemui.qsstyle.LocalMorphPageIndex
 
 class PaginatedGridLayout
 @Inject
@@ -190,13 +191,15 @@ constructor(
                 ) {
                     val page = pages[it]
 
-                    with(delegateGridLayout) {
-                        TileGrid(
-                            tiles = page,
-                            modifier = Modifier,
-                            listening = listening,
-                            enableRevealEffect = false,
-                        )
+                    CompositionLocalProvider(LocalMorphPageIndex provides it) {
+                        with(delegateGridLayout) {
+                            TileGrid(
+                                tiles = page,
+                                modifier = Modifier,
+                                listening = listening,
+                                enableRevealEffect = false,
+                            )
+                        }
                     }
                 }
             }

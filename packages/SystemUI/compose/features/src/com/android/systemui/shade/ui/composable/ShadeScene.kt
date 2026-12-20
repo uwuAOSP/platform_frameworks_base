@@ -42,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -130,6 +131,8 @@ import javax.inject.Inject
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import org.uwuaosp.systemui.qsstyle.QsBrightnessSettings
+import org.uwuaosp.systemui.qsstyle.LocalMorphBrightnessSlider
+import org.uwuaosp.systemui.qsstyle.MorphVerticalBrightnessSlider
 import org.uwuaosp.systemui.qsstyle.rememberQsBrightnessSettings
 
 object Shade {
@@ -318,6 +321,7 @@ private fun ContentScope.SingleShade(
         }
     val tileStyle by qsContainerViewModel.brightnessSliderViewModel.tileStyleFlow.collectAsState()
     val circular = tileStyle.isCircular
+    val morph = tileStyle.isMorph
     val brightnessSettings = rememberQsBrightnessSettings()
     val notificationStackPadding = dimensionResource(id = R.dimen.notification_side_paddings_single)
 
@@ -417,11 +421,30 @@ private fun ContentScope.SingleShade(
                                         viewModel.quickQuickSettingsViewModel.create()
                                     }
                                 if (viewModel.isQsEnabled) {
-                                    QuickQuickSettings(
-                                        qqsViewModel,
-                                        listening = { listening },
-                                        modifier = Modifier.sysuiResTag("quick_qs_panel"),
-                                    )
+                                    val showMorphSlider =
+                                        morph && qsContainerViewModel.isBrightnessSliderVisible
+                                    val morphSlider: (@Composable ContentScope.(Modifier) -> Unit)? =
+                                        if (showMorphSlider) {
+                                            { sliderModifier ->
+                                                MorphVerticalBrightnessSlider(
+                                                    viewModel =
+                                                        qsContainerViewModel
+                                                            .brightnessSliderViewModel,
+                                                    modifier = sliderModifier.fillMaxSize(),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    CompositionLocalProvider(
+                                        LocalMorphBrightnessSlider provides morphSlider
+                                    ) {
+                                        QuickQuickSettings(
+                                            qqsViewModel,
+                                            listening = { listening },
+                                            modifier = Modifier.sysuiResTag("quick_qs_panel"),
+                                        )
+                                    }
                                 }
                             }
                         },

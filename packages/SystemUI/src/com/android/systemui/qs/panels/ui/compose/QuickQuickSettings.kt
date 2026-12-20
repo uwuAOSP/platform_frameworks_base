@@ -37,6 +37,7 @@ import com.android.systemui.qs.panels.ui.viewmodel.BounceableTileViewModel
 import com.android.systemui.qs.panels.ui.viewmodel.QuickQuickSettingsViewModel
 import com.android.systemui.qs.shared.ui.QuickSettings.Elements.toElementKey
 import com.android.systemui.res.R
+import org.uwuaosp.systemui.qsstyle.MorphQuickSettingsHeaderGrid
 import org.uwuaosp.systemui.qsstyle.QSTileStyle
 
 @Composable
@@ -48,8 +49,17 @@ fun ContentScope.QuickQuickSettings(
     // Read the raw setting so the style is correct even before the view model hydrates.
     val tileStyle by viewModel.tileStyleFlow.collectAsState()
     val circular = tileStyle.isCircular
-    val columns = if (circular) QSTileStyle.CIRCULAR_QQS_COLUMNS else viewModel.columns
-    val sizedTiles = viewModel.tileViewModels.let { if (circular) it.take(columns) else it }
+    val morph = tileStyle.isMorph
+    val columns =
+        when {
+            circular -> QSTileStyle.CIRCULAR_QQS_COLUMNS
+            morph -> QSTileStyle.MORPH_QS_COLUMNS
+            else -> viewModel.columns
+        }
+    val sizedTiles =
+        viewModel.tileViewModels.let {
+            if (circular) it.take(columns) else it
+        }
     val tiles = sizedTiles.fastMap { it.tile }
     val squishiness by viewModel.squishinessViewModel.squishiness.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -60,43 +70,54 @@ fun ContentScope.QuickQuickSettings(
     Box(modifier = modifier) {
         GridAnchor()
 
-        val bounceables =
-            remember(sizedTiles) { List(sizedTiles.size) { BounceableTileViewModel() } }
-        // The circular style forces every tile to a single cell.
-        val spans by
-            remember(sizedTiles, circular) {
-                derivedStateOf { sizedTiles.fastMap { if (circular) 1 else it.width } }
-            }
-        VerticalSpannedGrid(
-            columns = columns,
-            columnSpacing = dimensionResource(R.dimen.qs_tile_margin_horizontal),
-            rowSpacing = dimensionResource(R.dimen.qs_tile_margin_vertical),
-            spans = spans,
-            modifier = Modifier.sysuiResTag("qqs_tile_layout"),
-            keys = { sizedTiles[it].tile.spec },
-        ) { spanIndex, column, isFirstInColumn, isLastInColumn ->
-            val it = sizedTiles[spanIndex]
-            Element(it.tile.spec.toElementKey(), Modifier) {
-                Tile(
-                    tile = it.tile,
-                    iconOnly = it.isIcon || circular,
-                    circular = circular,
-                    squishiness = squishinessProvider,
-                    coroutineScope = scope,
-                    bounceableInfo =
-                        bounceables.bounceableInfo(
-                            it,
-                            index = spanIndex,
-                            column = column,
-                            columns = columns,
-                            isFirstInRow = isFirstInColumn,
-                            isLastInRow = isLastInColumn,
-                        ),
-                    tileHapticsViewModelFactory = viewModel.tileHapticsViewModelFactory,
-                    // There should be no QuickQuickSettings when the details view is enabled.
-                    detailsViewModel = null,
-                    isVisible = listening,
-                )
+        if (morph) {
+            MorphQuickSettingsHeaderGrid(
+                tiles = tiles,
+                largeTiles = viewModel.largeTileSpecs,
+                tileHapticsViewModelFactory = viewModel.tileHapticsViewModelFactory,
+                squishiness = squishinessProvider,
+                isVisible = listening,
+                modifier = Modifier.sysuiResTag("qqs_tile_layout"),
+            )
+        } else {
+            val bounceables =
+                remember(sizedTiles) { List(sizedTiles.size) { BounceableTileViewModel() } }
+            // The circular style forces every tile to a single cell.
+            val spans by
+                remember(sizedTiles, circular) {
+                    derivedStateOf { sizedTiles.fastMap { if (circular) 1 else it.width } }
+                }
+            VerticalSpannedGrid(
+                columns = columns,
+                columnSpacing = dimensionResource(R.dimen.qs_tile_margin_horizontal),
+                rowSpacing = dimensionResource(R.dimen.qs_tile_margin_vertical),
+                spans = spans,
+                modifier = Modifier.sysuiResTag("qqs_tile_layout"),
+                keys = { sizedTiles[it].tile.spec },
+            ) { spanIndex, column, isFirstInColumn, isLastInColumn ->
+                val it = sizedTiles[spanIndex]
+                Element(it.tile.spec.toElementKey(), Modifier) {
+                    Tile(
+                        tile = it.tile,
+                        iconOnly = it.isIcon || circular,
+                        circular = circular,
+                        squishiness = squishinessProvider,
+                        coroutineScope = scope,
+                        bounceableInfo =
+                            bounceables.bounceableInfo(
+                                it,
+                                index = spanIndex,
+                                column = column,
+                                columns = columns,
+                                isFirstInRow = isFirstInColumn,
+                                isLastInRow = isLastInColumn,
+                            ),
+                        tileHapticsViewModelFactory = viewModel.tileHapticsViewModelFactory,
+                        // There should be no QuickQuickSettings when the details view is enabled.
+                        detailsViewModel = null,
+                        isVisible = listening,
+                    )
+                }
             }
         }
     }

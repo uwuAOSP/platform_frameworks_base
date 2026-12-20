@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.Arrangement.spacedBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +52,8 @@ import com.android.systemui.qs.shared.ui.QuickSettings.Elements
 import com.android.systemui.qs.ui.viewmodel.QuickSettingsContainerViewModel
 import com.android.systemui.res.R
 import kotlinx.coroutines.flow.filterNotNull
+import org.uwuaosp.systemui.qsstyle.LocalMorphBrightnessSlider
+import org.uwuaosp.systemui.qsstyle.MorphVerticalBrightnessSlider
 import org.uwuaosp.systemui.qsstyle.rememberQsBrightnessSettings
 
 @Composable
@@ -61,8 +65,10 @@ fun ContentScope.QuickSettingsContent(
 ) {
     val tileStyle by viewModel.brightnessSliderViewModel.tileStyleFlow.collectAsState()
     val circular = tileStyle.isCircular
+    val morph = tileStyle.isMorph
     QuickSettingsPanelLayout(
         circular = circular,
+        morph = morph,
         brightness =
             @Composable {
                 if (viewModel.isBrightnessSliderVisible) {
@@ -111,15 +117,37 @@ fun ContentScope.QuickSettingsContent(
                     onStopOrDispose { listening = false }
                 }
 
+                val showMorphSlider = morph && viewModel.isBrightnessSliderVisible
+                val morphSlider: (@Composable ContentScope.(Modifier) -> Unit)? =
+                    if (showMorphSlider) {
+                        { sliderModifier ->
+                            var isBrightnessSliderInteractable by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) {
+                                snapshotFlow { Elements.QuickSettingsContent.currentAlpha() }
+                                    .filterNotNull()
+                                    .collect { isBrightnessSliderInteractable = it >= .5f }
+                            }
+                            MorphVerticalBrightnessSlider(
+                                viewModel = viewModel.brightnessSliderViewModel,
+                                interactable = isBrightnessSliderInteractable,
+                                modifier = sliderModifier.fillMaxSize(),
+                            )
+                        }
+                    } else {
+                        null
+                    }
+
                 Box {
                     GridAnchor()
-                    TileGrid(
-                        viewModel.tileGridViewModel,
-                        listening = { listening },
-                        modifier = Modifier.element(Elements.QuickSettingsTiles),
-                        // The circular style hosts the edit button in the QS header row.
-                        showEditButton = !circular,
-                    )
+                    CompositionLocalProvider(LocalMorphBrightnessSlider provides morphSlider) {
+                        TileGrid(
+                            viewModel.tileGridViewModel,
+                            listening = { listening },
+                            modifier = Modifier.element(Elements.QuickSettingsTiles),
+                            // The circular style hosts the edit button in the QS header row.
+                            showEditButton = !circular,
+                        )
+                    }
                 }
             },
         media =
@@ -153,6 +181,7 @@ fun ContentScope.QuickSettingsContent(
 @Composable
 private fun QuickSettingsPanelLayout(
     circular: Boolean,
+    morph: Boolean,
     brightness: @Composable () -> Unit,
     tiles: @Composable () -> Unit,
     media: @Composable () -> Unit,
@@ -161,7 +190,7 @@ private fun QuickSettingsPanelLayout(
 ) {
     val brightnessSettings = rememberQsBrightnessSettings()
     val sliderAtTop = brightnessSettings.sliderAtTop
-    val showSlider = brightnessSettings.showSlider
+    val showHorizontalSlider = brightnessSettings.showSlider != 0 && !morph
     val verticalSpacing =
         if (circular) 8.dp else QuickSettingsShade.Dimensions.VerticalPadding
 
@@ -171,7 +200,7 @@ private fun QuickSettingsPanelLayout(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = modifier,
         ) {
-            if (showSlider != 0 && sliderAtTop) brightness()
+            if (showHorizontalSlider && sliderAtTop) brightness()
             Row(
                 horizontalArrangement = spacedBy(QuickSettingsShade.Dimensions.HorizontalPadding),
                 verticalAlignment = Alignment.CenterVertically,
@@ -179,7 +208,7 @@ private fun QuickSettingsPanelLayout(
                 Box(modifier = Modifier.weight(1f)) { tiles() }
                 Box(modifier = Modifier.weight(1f)) { media() }
             }
-            if (showSlider != 0 && !sliderAtTop) brightness()
+            if (showHorizontalSlider && !sliderAtTop) brightness()
         }
     } else {
         Column(
@@ -187,13 +216,13 @@ private fun QuickSettingsPanelLayout(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = modifier,
         ) {
-            if (showSlider != 0 && sliderAtTop) brightness()
+            if (showHorizontalSlider && sliderAtTop) brightness()
             if (circular && !sliderAtTop) {
                 Box(modifier = Modifier.circularBrightnessLayoutCompensation()) { tiles() }
             } else {
                 tiles()
             }
-            if (showSlider != 0 && !sliderAtTop) brightness()
+            if (showHorizontalSlider && !sliderAtTop) brightness()
             media()
         }
     }

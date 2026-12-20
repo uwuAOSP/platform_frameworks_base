@@ -225,6 +225,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import org.uwuaosp.systemui.qsstyle.CircularCornerRadius
 import org.uwuaosp.systemui.qsstyle.LocalQSTileStyle
+import org.uwuaosp.systemui.qsstyle.MorphEditCurrentTilesGrid
 
 object TileType
 
@@ -261,6 +262,7 @@ fun DefaultEditTileGrid(
      * before the view model hydrates.
      */
     circular: Boolean = LocalQSTileStyle.current.isCircular,
+    morph: Boolean = LocalQSTileStyle.current.isMorph,
     onEditAction: (EditAction) -> Unit = {},
 ) {
     val selectionState = rememberSelectionState()
@@ -364,12 +366,21 @@ fun DefaultEditTileGrid(
                 ) {
                     Spacer(Modifier.height(16.dp))
 
-                    CurrentTilesGrid(
-                        listState = listState,
-                        selectionState = selectionState,
-                        onEditAction = onEditAction,
-                        circular = circular,
-                    )
+                    if (morph) {
+                        MorphEditCurrentTilesGrid(
+                            currentTiles = allTiles.filter { it.isCurrent },
+                            listState = listState,
+                            selectionState = selectionState,
+                            onEditAction = onEditAction,
+                        )
+                    } else {
+                        CurrentTilesGrid(
+                            listState = listState,
+                            selectionState = selectionState,
+                            onEditAction = onEditAction,
+                            circular = circular,
+                        )
+                    }
 
                     // Only show available tiles when a drag or placement isn't in progress, OR the
                     // drag is within the current tiles grid

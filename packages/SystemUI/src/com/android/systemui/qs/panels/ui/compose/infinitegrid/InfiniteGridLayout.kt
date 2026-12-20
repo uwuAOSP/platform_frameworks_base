@@ -58,6 +58,7 @@ import com.android.systemui.shade.ui.composable.LocalDualShadeMotion
 import com.android.systemui.shade.ui.composable.dualShadePart
 import javax.inject.Inject
 import kotlinx.coroutines.launch
+import org.uwuaosp.systemui.qsstyle.MorphExpandedTileGrid
 
 @SysUISingleton
 class InfiniteGridLayout
@@ -92,9 +93,31 @@ constructor(
         // Read the raw setting so the style is correct even before the view model hydrates.
         val tileStyle by viewModel.tileStyleFlow.collectAsState()
         val circular = tileStyle.isCircular
+        val morph = tileStyle.isMorph
+        val squishiness by viewModel.squishinessViewModel.squishiness.collectAsStateWithLifecycle()
+        val squishinessState = rememberUpdatedState(squishiness)
+        val squishinessProvider = remember { { squishinessState.value } }
+        val textFeedback =
+            remember(textFeedbackViewModel) { textFeedbackViewModel::requestShowFeedback }
+
+        val largeTiles by viewModel.iconTilesViewModel.largeTilesState
+        if (morph) {
+            MorphExpandedTileGrid(
+                tiles = tiles,
+                largeTiles = largeTiles,
+                tileHapticsViewModelFactory = tileHapticsViewModelFactory,
+                squishiness = squishinessProvider,
+                detailsViewModel = detailsViewModel,
+                isVisible = listening,
+                requestToggleTextFeedback = textFeedback,
+                modifier = modifier,
+            )
+            TileListener(tiles, listening)
+            return
+        }
+
         val columns = viewModel.columnsWithMediaViewModel.columns
         val largeTilesSpan = if (circular) 1 else viewModel.columnsWithMediaViewModel.largeSpan
-        val largeTiles by viewModel.iconTilesViewModel.largeTilesState
         // Tiles or largeTiles may be updated while this is composed, so listen to any changes
         val sizedTiles =
             remember(tiles, largeTiles, largeTilesSpan, circular) {
@@ -105,14 +128,7 @@ constructor(
                     )
                 }
             }
-        val squishiness by viewModel.squishinessViewModel.squishiness.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
-        // Keep the lambdas passed to the tiles stable so [Tile] can be skipped during
-        // recomposition (the squish value itself is read while drawing, not while composing).
-        val squishinessState = rememberUpdatedState(squishiness)
-        val squishinessProvider = remember { { squishinessState.value } }
-        val textFeedback =
-            remember(textFeedbackViewModel) { textFeedbackViewModel::requestShowFeedback }
 
         val bounceables =
             remember(sizedTiles) { List(sizedTiles.size) { BounceableTileViewModel() } }
@@ -202,6 +218,7 @@ constructor(
         // tiles always match the style the grid is laid out with.
         val editTileStyle by viewModel.tileStyleFlow.collectAsState()
         val circular = editTileStyle.isCircular
+        val morph = editTileStyle.isMorph
         val columnsViewModel =
             rememberViewModel(traceName = "InfiniteGridLayout.EditTileGrid") {
                 viewModel.columnsWithMediaViewModelFactory.createWithoutMediaTracking()
@@ -260,6 +277,7 @@ constructor(
             onStopEditing = onStopEditing,
             topBarActions = actions,
             circular = circular,
+            morph = morph,
         ) { action ->
             // Opening the dialog doesn't require a snapshot
             if (action != EditAction.ResetGrid) {

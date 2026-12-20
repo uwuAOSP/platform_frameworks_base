@@ -14823,6 +14823,7 @@ public final class Settings {
          * <ul>
          *    <li> 0 = default tile style </li>
          *    <li> 1 = circular tile style, with a 5 column Quick QS panel </li>
+         *    <li> 2 = expressive shape morph tile style with a vertical brightness slider </li>
          * </ul>
          * Changes take effect immediately, without restarting SystemUI.
          *

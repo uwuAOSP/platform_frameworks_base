@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.uwuaosp.systemui.qsstyle.QSStyleRepository
 import org.uwuaosp.systemui.qsstyle.QSTileStyle
+import org.uwuaosp.systemui.qsstyle.isMorphBrightnessTile
+import org.uwuaosp.systemui.qsstyle.splitMorphIntoPages
 
 class InfiniteGridViewModel
 @AssistedInject
@@ -72,6 +74,16 @@ constructor(
             )
 
     override fun splitIntoPages(tiles: List<TileViewModel>, rows: Int): List<List<TileViewModel>> {
+        if (qsStyle.isMorph) {
+            val largeTiles = iconTilesViewModel.largeTilesState.value
+            return splitMorphIntoPages(
+                items = tiles,
+                maxRows = rows,
+                columns = QSTileStyle.MORPH_QS_COLUMNS,
+                isVerticalSlider = { it.spec.isMorphBrightnessTile() },
+                isWideTile = { !it.spec.isMorphBrightnessTile() && it.spec in largeTiles },
+            )
+        }
         return splitInRows(
                 tiles.map { SizedTileImpl(it, widthOf(it.spec)) },
                 columnsWithMediaViewModel.columns,
@@ -81,8 +93,8 @@ constructor(
     }
 
     private fun widthOf(spec: TileSpec): Int {
-        // The circular style forces every tile to a single cell.
-        if (qsStyle.isCircular) return 1
+        // Circular and morph styles force every tile to a single cell.
+        if (qsStyle.isCircular || qsStyle.isMorph) return 1
         return if (iconTilesViewModel.largeTilesState.value.contains(spec))
             columnsWithMediaViewModel.largeSpan
         else 1
