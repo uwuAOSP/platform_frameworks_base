@@ -430,6 +430,7 @@ android_library {
         "android.app.flags-aconfig",
         "android.net.platform.flags-aconfig",
         "com_android_systemui_flags",
+        "org_uwuaosp_aconfig_momentarc_flags",
         "uilatencystats_flags",
     ],
 }
@@ -502,6 +503,7 @@ android_library {
         "SettingsLib",
         "com_android_server_accessibility_flags_lib",
         "com_android_systemui_flags_lib",
+        "org_uwuaosp_aconfig_momentarc_flags_lib",
         "//frameworks/libs/systemui:com_android_systemui_shared_flags_lib",
         "androidx.core_core-ktx",
         "androidx.viewpager2_viewpager2",
@@ -711,6 +713,7 @@ android_library {
         "SettingsLib",
         "com_android_server_accessibility_flags_lib",
         "com_android_systemui_flags_lib",
+        "org_uwuaosp_aconfig_momentarc_flags_lib",
         "//frameworks/libs/systemui:com_android_systemui_shared_flags_lib",
         "flag-junit-base",
         "platform-parametric-runner-lib",

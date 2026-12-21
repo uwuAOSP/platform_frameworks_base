@@ -21,9 +21,15 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import com.android.internal.graphics.drawable.BackgroundBlurDrawable
 import com.android.systemui.compose.ComposeInitializer
+import java.util.function.Consumer
+import org.uwuaosp.aconfig.momentarc.Flags
 
 /** Window/input host only; the backdrop and every icon are drawn by Compose. */
 class MomentArcView(
@@ -36,8 +42,9 @@ class MomentArcView(
     private var hasAnimated = false
     private var selectedChildIndex = -1
     private var lastVibratedIndex = -1
+    private val expressiveUi = Flags.experimentalUi()
     private var isTouching = false
-    private val uiState = MomentArcUiState()
+    private val uiState = MomentArcUiState(expressiveUi = expressiveUi)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var morePending = false
     private var moreHoldX = 0f
@@ -73,6 +80,11 @@ class MomentArcView(
     private var appLaunchListener: ((MomentArcTarget) -> Unit)? = null
     private var backDispatcher: OnBackInvokedDispatcher? = null
     private val backCallback = OnBackInvokedCallback { handleBack() }
+    private var blurDrawable by mutableStateOf<BackgroundBlurDrawable?>(null)
+    private var blurEnabled by mutableStateOf(false)
+    private val crossWindowBlurListener = Consumer<Boolean> { enabled ->
+        blurEnabled = enabled
+    }
 
     init {
         addView(composeView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -91,18 +103,40 @@ class MomentArcView(
                 onGestureSelection = {
                     vibrator?.vibrate(VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE))
                 },
+                blurDrawable = blurDrawable,
+                blurEnabled = blurEnabled,
             )
         }
     }
 
-    fun addIcon(drawable: Drawable?, circularClip: Boolean = true) {
+    fun addIcon(
+        drawable: Drawable?,
+        circularClip: Boolean = true,
+        label: String? = null,
+        isMore: Boolean = false,
+    ) {
         check(!hasAnimated) { "MomentArc icons must be supplied before layout" }
-        icons.add(MomentArcUiState.Icon(drawable, circularClip))
+        icons.add(MomentArcUiState.Icon(drawable, circularClip, label, isMore))
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         ComposeInitializer.onAttachedToWindow(this)
+        if (expressiveUi) {
+            blurDrawable = runCatching {
+                viewRootImpl?.createBackgroundBlurDrawable()?.apply {
+                    setBlurRadius(0)
+                    setAlpha(0)
+                }
+            }.getOrNull()
+            blurEnabled = runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
+            runCatching {
+                windowManager.addCrossWindowBlurEnabledListener(
+                    context.mainExecutor,
+                    crossWindowBlurListener,
+                )
+            }
+        }
         if (startInAllApps) registerBackHandling()
     }
 
@@ -198,10 +232,15 @@ class MomentArcView(
             metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()),
             resources.displayMetrics.density,
             metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()),
+            expressiveUi = expressiveUi,
         )
         // Direct entry is not a corner gesture. Request the panel before Compose's first
         // measurement; never rely on a later input broadcast or mutate WM flags in onLayout.
-        if (startInAllApps && !hasAnimated) uiState.openAllApps(fromHandle = true)
+        if (startInAllApps && !hasAnimated) {
+            uiState.openAllApps(fromHandle = true)
+        } else if (uiState.panelVisible) {
+            uiState.syncPanelSource(fromHandle = startInAllApps)
+        }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
@@ -275,6 +314,13 @@ class MomentArcView(
         gestureVisitedPanel = false
         backDispatcher?.unregisterOnBackInvokedCallback(backCallback)
         backDispatcher = null
+        runCatching { windowManager.removeCrossWindowBlurEnabledListener(crossWindowBlurListener) }
+        blurDrawable?.apply {
+            setBlurRadius(0)
+            setAlpha(0)
+        }
+        blurDrawable = null
+        blurEnabled = false
         pendingTouchCoordinates.clear()
         resetTouchState()
         geometryReady = false
@@ -400,8 +446,16 @@ class MomentArcView(
 
     private fun currentGeometry(): MomentArcGeometry {
         val metrics = windowManager.currentWindowMetrics
-        return MomentArcGeometry(metrics.bounds.width(), metrics.bounds.height(),
-            metrics.windowInsets.getInsets(WindowInsets.Type.navigationBars()).bottom, isLeft)
+        return MomentArcGeometry(
+            metrics.bounds.width(),
+            metrics.bounds.height(),
+            metrics.windowInsets.getInsets(WindowInsets.Type.navigationBars()).bottom,
+            isLeft,
+            resources.displayMetrics.density,
+            metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            ),
+        )
     }
 
     private data class TouchCoordinates(

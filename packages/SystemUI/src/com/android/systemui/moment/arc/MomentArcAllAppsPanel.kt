@@ -6,25 +6,33 @@ package com.android.systemui.moment.arc
 
 import android.graphics.Matrix
 import android.graphics.RectF
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,19 +41,24 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -58,21 +71,23 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.android.compose.theme.PlatformTheme
 import com.android.systemui.res.R
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,31 +100,41 @@ internal fun MomentArcAllAppsPanel(
 ) {
     val geometry = state.panelGeometry ?: return
     PlatformTheme {
-        val surface = MaterialTheme.colorScheme.surface
-        Canvas(Modifier.fillMaxSize()) {
-            val r = panelRect(state)
-            drawRoundRect(
-                surface, topLeft = Offset(r.left, r.top), size = Size(r.width(), r.height()),
-                cornerRadius = CornerRadius(geometry.cornerRadius * state.panelProgress),
-                alpha = state.panelExitAlpha,
-            )
+        if (!state.expressiveUi) {
+            val surface = MaterialTheme.colorScheme.surface
+            Canvas(Modifier.fillMaxSize()) {
+                val r = panelRect(state)
+                drawRoundRect(
+                    surface,
+                    topLeft = Offset(r.left, r.top),
+                    size = Size(r.width(), r.height()),
+                    cornerRadius = CornerRadius(geometry.cornerRadius * state.panelProgress),
+                    alpha = state.panelExitAlpha,
+                )
+            }
         }
-        // Keep the four-column grid at its full size; fade it before shrinking the shell.
+        // Keep the app grid at its full size; fade it before morphing the shell.
         Layout(
             modifier = Modifier.fillMaxSize(),
             content = {
                 Box(Modifier.graphicsLayer {
                     alpha = state.panelContentAlpha
-                    val r = panelRect(state)
+                    val shell = if (state.expressiveUi) computeShellFrame(state) else null
+                    val r = shell?.rect ?: panelRect(state)
                     shape = RevealShape(
-                        r.left - geometry.bounds.left, r.top - geometry.bounds.top,
-                        r.right - geometry.bounds.left, r.bottom - geometry.bounds.top,
-                        geometry.cornerRadius * state.panelProgress,
+                        left = r.left - geometry.bounds.left,
+                        top = r.top - geometry.bounds.top,
+                        right = r.right - geometry.bounds.left,
+                        bottom = r.bottom - geometry.bounds.top,
+                        tl = shell?.tl ?: (geometry.cornerRadius * state.panelProgress),
+                        tr = shell?.tr ?: (geometry.cornerRadius * state.panelProgress),
+                        bl = shell?.bl ?: (geometry.cornerRadius * state.panelProgress),
+                        br = shell?.br ?: (geometry.cornerRadius * state.panelProgress),
                     )
                     clip = true
                 }) {
                     val density = LocalDensity.current
-                    CompositionLocalProvider(LocalDensity provides Density(density.density * geometry.scale, density.fontScale)) {
+                    CompositionLocalProvider(LocalDensity provides Density(density.density * geometry.contentScale, density.fontScale)) {
                         AllAppsContent(state, onLaunch, onSelection)
                     }
                 }
@@ -129,7 +154,18 @@ internal fun MomentArcAllAppsPanel(
                 animationSpec = spring(dampingRatio = .6f, stiffness = 800f),
                 label = "MomentArcHandlePress",
             )
-            val handleColor = colorResource(android.R.color.system_accent1_100)
+            val handleColor = if (state.expressiveUi) {
+                if (pressed) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                }
+            } else {
+                colorResource(
+                    if (pressed) android.R.color.system_accent1_200
+                    else android.R.color.system_neutral1_400
+                )
+            }
             Layout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
@@ -172,19 +208,33 @@ internal fun MomentArcAllAppsPanel(
     }
 }
 
-private fun panelRect(state: MomentArcUiState): android.graphics.RectF {
+internal fun panelTargetRect(state: MomentArcUiState): RectF {
+    val geometry = state.panelGeometry!!
+    val opened = RectF(geometry.bounds)
+    if (!state.launchingApp) return opened
+    val target = geometry.launchBounds
+    val progress = state.launchProgress
+    return RectF(
+        opened.left + (target.left - opened.left) * progress,
+        opened.top + (target.top - opened.top) * progress,
+        opened.right + (target.right - opened.right) * progress,
+        opened.bottom + (target.bottom - opened.bottom) * progress,
+    )
+}
+
+internal fun panelRect(state: MomentArcUiState): RectF {
     val from = state.panelSource
     val geometry = state.panelGeometry!!
     val to = geometry.bounds
     val f = state.panelProgress
-    val opened = android.graphics.RectF(
+    val opened = RectF(
         from.left + (to.left - from.left) * f, from.top + (to.top - from.top) * f,
         from.right + (to.right - from.right) * f, from.bottom + (to.bottom - from.bottom) * f,
     )
     if (!state.launchingApp) return opened
     val target = geometry.launchBounds
     val progress = state.launchProgress
-    return android.graphics.RectF(
+    return RectF(
         opened.left + (target.left - opened.left) * progress,
         opened.top + (target.top - opened.top) * progress,
         opened.right + (target.right - opened.right) * progress,
@@ -193,10 +243,28 @@ private fun panelRect(state: MomentArcUiState): android.graphics.RectF {
 }
 
 private class RevealShape(
-    val left: Float, val top: Float, val right: Float, val bottom: Float, val radius: Float,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val tl: Float,
+    val tr: Float,
+    val bl: Float,
+    val br: Float,
 ) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) =
-        Outline.Rounded(RoundRect(left, top, right, bottom, CornerRadius(radius)))
+        Outline.Rounded(
+            RoundRect(
+                left = left,
+                top = top,
+                right = right,
+                bottom = bottom,
+                topLeftCornerRadius = CornerRadius(tl),
+                topRightCornerRadius = CornerRadius(tr),
+                bottomRightCornerRadius = CornerRadius(br),
+                bottomLeftCornerRadius = CornerRadius(bl),
+            )
+        )
 }
 
 @Composable
@@ -267,37 +335,41 @@ private fun AllAppsContent(
             delay(16)
         }
     }
-    Column(Modifier.fillMaxSize().padding(bottom = 16.dp)) {
-        Text(
-            stringResource(R.string.moment_arc_all_apps_title),
-            modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp, vertical = 14.dp),
-            fontSize = 20.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+    val gridContent: @Composable (Modifier) -> Unit = { containerModifier ->
+        Box(containerModifier) {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(4), state = grid,
+                columns = GridCells.Fixed(state.panelGeometry?.columns ?: 4), state = grid,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 32.dp, bottom = 12.dp),
+                contentPadding = if (state.expressiveUi) {
+                    PaddingValues(start = 10.dp, top = 8.dp, end = 34.dp, bottom = 12.dp)
+                } else {
+                    PaddingValues(start = 16.dp, end = 36.dp)
+                },
                 userScrollEnabled = state.panelInteractive,
             ) {
                 item(key = "arc-header", span = { GridItemSpan(maxLineSpan) }) {
-                    SectionHeader(stringResource(R.string.moment_arc_apps_section))
+                    SectionHeader(stringResource(R.string.moment_arc_apps_section), state.expressiveUi)
                 }
                 items(apps?.arcApps.orEmpty(), key = { "pinned:${it.key}" }) { app ->
-                    AppCell(app, state.panelInteractive, state.gestureSelection?.key == app.key, onLaunch)
+                    AppCell(app, state.panelInteractive, state.gestureSelection?.key == app.key, state.expressiveUi, onLaunch)
                 }
                 apps?.sections.orEmpty().forEachIndexed { index, section ->
-                    item(key = "section:$index", span = { GridItemSpan(maxLineSpan) }) { SectionHeader(section.label) }
+                    item(key = "section:$index", span = { GridItemSpan(maxLineSpan) }) {
+                        SectionHeader(section.label, state.expressiveUi)
+                    }
                     items(section.apps, key = { "all:${it.key}" }) { app ->
-                        AppCell(app, state.panelInteractive, state.gestureSelection?.key == app.key, onLaunch)
+                        AppCell(app, state.panelInteractive, state.gestureSelection?.key == app.key, state.expressiveUi, onLaunch)
                     }
                 }
             }
             if (apps != null && apps.sections.size > 1) {
                 AlphabetIndex(
-                    apps.sections.map { it.label }, state.panelInteractive,
-                    Modifier.align(Alignment.CenterEnd).width(32.dp).fillMaxHeight(),
+                    apps.sections.map { it.label }, state.panelInteractive, state.expressiveUi,
+                    if (state.expressiveUi) {
+                        Modifier.align(Alignment.CenterEnd).padding(vertical = 10.dp, horizontal = 4.dp)
+                    } else {
+                        Modifier.align(Alignment.CenterEnd).width(32.dp).fillMaxHeight()
+                    },
                 ) { index ->
                     scrollJob?.cancel()
                     scrollJob = scope.launch { grid.scrollToItem(positions[index]) }
@@ -317,24 +389,83 @@ private fun AllAppsContent(
             }
         }
     }
+    if (state.expressiveUi) {
+        gridContent(
+            Modifier
+                .fillMaxSize()
+                .padding(10.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.52f))
+        )
+    } else {
+        Column(Modifier.fillMaxSize().padding(bottom = 16.dp)) {
+            Text(
+                stringResource(R.string.moment_arc_all_apps_title),
+                modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 24.dp, vertical = 14.dp),
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            gridContent(Modifier.weight(1f).fillMaxWidth())
+        }
+    }
 }
 
 @Composable
-private fun SectionHeader(label: String) {
-    Text(label, Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, end = 8.dp, bottom = 4.dp),
-        fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+private fun SectionHeader(label: String, expressiveUi: Boolean) {
+    Text(
+        label,
+        Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp, end = 8.dp, bottom = 4.dp),
+        fontSize = if (expressiveUi) 13.sp else 14.sp,
+        fontWeight = if (expressiveUi) FontWeight.SemiBold else FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 @Composable
 private fun AppCell(
-    app: MomentArcApp, enabled: Boolean, selected: Boolean, onLaunch: (MomentArcTarget) -> Unit,
+    app: MomentArcApp,
+    enabled: Boolean,
+    selected: Boolean,
+    expressiveUi: Boolean,
+    onLaunch: (MomentArcTarget) -> Unit,
 ) {
     val matrix = remember(app) { Matrix() }
-    Column(
-        Modifier.padding(8.dp).fillMaxWidth()
+    val scale by animateFloatAsState(
+        targetValue = if (expressiveUi && selected) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 600f),
+        label = "MomentArcAppCellScale",
+    )
+    val cellModifier = if (expressiveUi) {
+        Modifier
+            .padding(4.dp)
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (selected) {
+                    Modifier.background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(enabled = enabled) { onLaunch(app.target) }
+            .padding(horizontal = 4.dp, vertical = 8.dp)
+    } else {
+        Modifier
+            .padding(8.dp)
+            .fillMaxWidth()
             .then(if (selected) Modifier.graphicsLayer { alpha = .65f } else Modifier)
             .clickable(enabled = enabled) { onLaunch(app.target) }
-            .padding(vertical = 8.dp),
+            .padding(vertical = 8.dp)
+    }
+    Column(
+        cellModifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Canvas(Modifier.size(48.dp)) {
@@ -345,8 +476,8 @@ private fun AppCell(
                 val w = icon.intrinsicWidth
                 val h = icon.intrinsicHeight
                 if (w > 0 && h > 0) {
-                    matrix.setRectToRect(android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat()),
-                        android.graphics.RectF(0f, 0f, size.width, size.height), Matrix.ScaleToFit.CENTER)
+                    matrix.setRectToRect(RectF(0f, 0f, w.toFloat(), h.toFloat()),
+                        RectF(0f, 0f, size.width, size.height), Matrix.ScaleToFit.CENTER)
                     native.concat(matrix)
                     icon.setBounds(0, 0, w, h)
                 } else icon.setBounds(0, 0, size.width.toInt(), size.height.toInt())
@@ -354,40 +485,155 @@ private fun AppCell(
                 native.restoreToCount(saved)
             }
         }
-        Text(app.label, Modifier.fillMaxWidth().padding(top = 6.dp), fontSize = 12.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            app.label,
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            fontSize = 12.sp,
+            fontWeight = if (expressiveUi && selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            color = if (expressiveUi && selected) {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+        )
     }
 }
 
 @Composable
-private fun AlphabetIndex(labels: List<String>, enabled: Boolean, modifier: Modifier, onSelect: (Int) -> Unit) {
+private fun AlphabetIndex(
+    labels: List<String>,
+    enabled: Boolean,
+    expressiveUi: Boolean,
+    modifier: Modifier,
+    onSelect: (Int) -> Unit,
+) {
     var selected by remember(labels) { mutableIntStateOf(-1) }
-    Column(modifier.pointerInput(labels, enabled) {
-        if (!enabled) return@pointerInput
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            fun select(y: Float) {
-                val index = (y / size.height.coerceAtLeast(1) * labels.size).toInt().coerceIn(labels.indices)
-                if (selected != index) { selected = index; onSelect(index) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val bubbleSizePx = with(density) { 46.dp.toPx() }
+    val colorScheme = MaterialTheme.colorScheme
+
+    if (!expressiveUi) {
+        Column(
+            modifier.pointerInput(labels, enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun select(y: Float) {
+                        val index = (y / size.height.coerceAtLeast(1) * labels.size)
+                            .toInt().coerceIn(labels.indices)
+                        if (selected != index) { selected = index; onSelect(index) }
+                    }
+                    down.consume()
+                    select(down.position.y)
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                            select(change.position.y)
+                        } while (true)
+                    } finally { selected = -1 }
+                }
+            },
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            labels.forEachIndexed { index, label ->
+                Text(
+                    label,
+                    Modifier.clickable(enabled = enabled) { onSelect(index) },
+                    fontSize = 12.sp,
+                    fontWeight = if (index == selected) FontWeight.Bold else FontWeight.Normal,
+                    color = colorScheme.onSurfaceVariant,
+                )
             }
-            down.consume()
-            select(down.position.y)
-            try {
-                do {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    change.consume()
-                    if (!change.pressed) break
-                    select(change.position.y)
-                } while (true)
-            } finally { selected = -1 }
         }
-    }, verticalArrangement = Arrangement.SpaceEvenly, horizontalAlignment = Alignment.CenterHorizontally) {
-        labels.forEachIndexed { index, label ->
-            Text(label, Modifier.clickable(enabled = enabled) { onSelect(index) }, fontSize = 12.sp,
-                fontWeight = if (index == selected) FontWeight.Bold else FontWeight.Normal,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+
+    Box(modifier.fillMaxHeight(), contentAlignment = Alignment.CenterEnd) {
+        // Floating M3E indicator bubble to the left of the pill track while scrubbing.
+        AnimatedVisibility(
+            visible = selected in labels.indices,
+            enter = fadeIn(tween(80)) + scaleIn(
+                initialScale = 0.75f,
+                animationSpec = spring(dampingRatio = 0.7f, stiffness = 650f),
+            ),
+            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.8f, animationSpec = tween(100)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset {
+                    IntOffset(
+                        x = -with(density) { 34.dp.roundToPx() },
+                        y = (dragY - bubbleSizePx / 2f).roundToInt().coerceAtLeast(0),
+                    )
+                },
+        ) {
+            Surface(
+                modifier = Modifier.size(46.dp),
+                shape = CircleShape,
+                color = colorScheme.primaryContainer,
+                shadowElevation = 4.dp,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = labels.getOrNull(selected).orEmpty(),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+
+        Column(
+            Modifier
+                .width(22.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(50))
+                .background(colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                .padding(vertical = 6.dp)
+                .pointerInput(labels, enabled) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        fun select(y: Float) {
+                            val clampedY = y.coerceIn(0f, size.height.toFloat())
+                            dragY = clampedY
+                            val index = (clampedY / size.height.coerceAtLeast(1) * labels.size)
+                                .toInt().coerceIn(labels.indices)
+                            if (selected != index) { selected = index; onSelect(index) }
+                        }
+                        down.consume()
+                        select(down.position.y)
+                        try {
+                            do {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) break
+                                select(change.position.y)
+                            } while (true)
+                        } finally { selected = -1 }
+                    }
+                },
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            labels.forEachIndexed { index, label ->
+                Text(
+                    label,
+                    Modifier.clickable(enabled = enabled) { onSelect(index) },
+                    fontSize = 11.sp,
+                    fontWeight = if (index == selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (index == selected) colorScheme.primary else colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

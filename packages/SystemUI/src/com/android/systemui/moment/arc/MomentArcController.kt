@@ -96,15 +96,20 @@ constructor(
         val displayedOuterTargets = ArrayList<MomentArcTarget?>()
 
         innerTargets.forEach { target ->
-            val icon = target?.let(::loadTargetIcon)
-            view.addIcon(icon)
-            displayedInnerTargets.add(if (icon != null) target else null)
+            val resolved = target?.let(::loadTargetPresentation)
+            view.addIcon(resolved?.first, label = resolved?.second)
+            displayedInnerTargets.add(if (resolved != null) target else null)
         }
-        view.addIcon(context.getDrawable(R.drawable.ic_moment_arc_all_apps), circularClip = false)
+        view.addIcon(
+            context.getDrawable(R.drawable.ic_moment_arc_all_apps),
+            circularClip = false,
+            label = context.getString(R.string.moment_arc_all_apps_title),
+            isMore = true,
+        )
         outerTargets.forEach { target ->
-            val icon = target?.let(::loadTargetIcon)
-            view.addIcon(icon)
-            displayedOuterTargets.add(if (icon != null) target else null)
+            val resolved = target?.let(::loadTargetPresentation)
+            view.addIcon(resolved?.first, label = resolved?.second)
+            displayedOuterTargets.add(if (resolved != null) target else null)
         }
 
         view.setOnIconLaunchListener { index ->
@@ -227,30 +232,40 @@ constructor(
             ) != 0
     }
 
-    private fun loadTargetIcon(target: MomentArcTarget): Drawable? =
-        runCatching { loadIcon(target) }
+    private fun loadTargetPresentation(target: MomentArcTarget): Pair<Drawable, String>? =
+        runCatching { loadPresentation(target) }
             .onFailure { Log.w(TAG, "Failed to load icon for $target", it) }
             .getOrNull()
 
-    private fun loadIcon(target: MomentArcTarget): Drawable {
+    private fun loadPresentation(target: MomentArcTarget): Pair<Drawable, String> {
         return when (target) {
-            is MomentArcTarget.App -> fallbackAppIcon(target.packageName)
+            is MomentArcTarget.App -> fallbackAppPresentation(target.packageName)
             is MomentArcTarget.Shortcut -> {
-                val info = getShortcutInfo(target) ?: return fallbackAppIcon(target.packageName)
-                launcherApps.getShortcutBadgedIconDrawable(
+                val info = getShortcutInfo(target) ?: return fallbackAppPresentation(target.packageName)
+                val fallback by lazy { fallbackAppPresentation(target.packageName) }
+                val icon = launcherApps.getShortcutBadgedIconDrawable(
                     info,
                     context.resources.displayMetrics.densityDpi,
-                ) ?: fallbackAppIcon(target.packageName)
+                ) ?: fallback.first
+                val label = info.shortLabel?.toString()?.takeIf { it.isNotBlank() }
+                    ?: info.longLabel?.toString()?.takeIf { it.isNotBlank() }
+                    ?: fallback.second
+                icon to label
             }
-            is MomentArcTarget.Activity -> launcherApps.getActivityList(
-                target.component.packageName, UserHandle.of(target.userId)
-            ).first { it.componentName == target.component }.getBadgedIcon(context.resources.displayMetrics.densityDpi)
+            is MomentArcTarget.Activity -> {
+                val activity = launcherApps.getActivityList(
+                    target.component.packageName, UserHandle.of(target.userId)
+                ).first { it.componentName == target.component }
+                activity.getBadgedIcon(context.resources.displayMetrics.densityDpi) to
+                    activity.label.toString()
+            }
         }
     }
 
-    private fun fallbackAppIcon(packageName: String): Drawable {
+    private fun fallbackAppPresentation(packageName: String): Pair<Drawable, String> {
         val packageManager = currentUserContext().packageManager
-        return packageManager.getApplicationInfo(packageName, 0).loadIcon(packageManager)
+        val appInfo = packageManager.getApplicationInfo(packageName, 0)
+        return appInfo.loadIcon(packageManager) to appInfo.loadLabel(packageManager).toString()
     }
 
     private fun launch(target: MomentArcTarget): Boolean {

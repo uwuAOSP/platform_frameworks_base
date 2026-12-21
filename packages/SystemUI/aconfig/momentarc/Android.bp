@@ -1,0 +1,26 @@
+//
+// SPDX-FileCopyrightText: The uwuAOSP Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+package {
+    default_visibility: [
+        "//frameworks/base/packages/SystemUI:__subpackages__",
+        "//vendor:__subpackages__",
+    ],
+}
+
+aconfig_declarations {
+    name: "org_uwuaosp_aconfig_momentarc_flags",
+    package: "org.uwuaosp.aconfig.momentarc",
+    container: "system",
+    srcs: [
+        "momentarc.aconfig",
+    ],
+}
+
+java_aconfig_library {
+    name: "org_uwuaosp_aconfig_momentarc_flags_lib",
+    aconfig_declarations: "org_uwuaosp_aconfig_momentarc_flags",
+    sdk_version: "system_current",
+}
