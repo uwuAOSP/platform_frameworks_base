@@ -1479,6 +1479,10 @@ final class MomentController {
             if (taskBounds.isEmpty()) {
                 throw new IllegalStateException("Task has no bounds: " + rootTask.mTaskId);
             }
+            final android.view.InsetsSource imeSource = displayContent.getInsetsStateController()
+                    .getRawInsetsState().peekSource(android.view.InsetsSource.ID_IME);
+            final boolean imeVisibleOnConvert = imeSource != null && imeSource.isVisible()
+                    && !imeSource.getFrame().isEmpty();
 
             final MomentTaskSurfaceState state = new MomentTaskSurfaceState(rootTask,
                     mDefaultScale);
@@ -1567,7 +1571,8 @@ final class MomentController {
                     targetBounds.exactCenterY(), 1f,
                     MomentGeometry.getCornerRadius(getDensityLocked(rootTask)) * state.getScale(),
                     1f,
-                    MomentMotion.SLOW_SPATIAL, ANIMATION_CONVERT_FULLSCREEN);
+                    MomentMotion.SLOW_SPATIAL, ANIMATION_CONVERT_FULLSCREEN,
+                    imeVisibleOnConvert);
             return rootTask.mTaskId;
         }
     }
@@ -1811,6 +1816,11 @@ final class MomentController {
     private void updateImeAdjustmentLocked(Task task, MomentTaskSurfaceState state) {
         final DisplayContent display = task.getDisplayContent();
         if (display == null) return;
+        if (state.isTransformAnimating() || state.isOpening() || state.isClosing()) {
+            // Never run a competing IME spring while a task transform animation owns the surface.
+            state.getImeMotion(() -> { }).cancel();
+            return;
+        }
         final android.view.InsetsSource ime = display.getInsetsStateController()
                 .getRawInsetsState().peekSource(android.view.InsetsSource.ID_IME);
         final boolean visible = ime != null && ime.isVisible() && !ime.getFrame().isEmpty();
@@ -1820,8 +1830,7 @@ final class MomentController {
                 ? display.getImeInputTarget().getWindowState() : display.getImeLayeringTarget();
         final Task inputTask = input != null ? input.getTask() : null;
         if (visible && inputTask != null && inputTask.getRootTask() == task.getRootTask()
-                && !state.isMomentCompact() && !state.isTransformAnimating()
-                && !state.isOpening() && !state.isClosing()
+                && !state.isMomentCompact()
                 && !state.isImePositionChosenByUser()) {
             final Rect base = state.getSurfaceBounds();
             base.offset(0, -Math.round(state.getImeOffset()));
@@ -3239,13 +3248,24 @@ final class MomentController {
             float startAlpha, float startDisplayedCornerRadius, float endScaleX, float endScaleY,
             float endCenterX, float endCenterY, float endAlpha, float endDisplayedCornerRadius,
             float endCropProgress, MomentMotion.Spec spatialSpec, int endAction) {
+        startTaskTransformAnimationFromLocked(task, state, startScaleX, startScaleY, startCenterX,
+                startCenterY, startAlpha, startDisplayedCornerRadius, endScaleX, endScaleY,
+                endCenterX, endCenterY, endAlpha, endDisplayedCornerRadius, endCropProgress,
+                spatialSpec, endAction, false /* deferForIme */);
+    }
+
+    private void startTaskTransformAnimationFromLocked(Task task, MomentTaskSurfaceState state,
+            float startScaleX, float startScaleY, float startCenterX, float startCenterY,
+            float startAlpha, float startDisplayedCornerRadius, float endScaleX, float endScaleY,
+            float endCenterX, float endCenterY, float endAlpha, float endDisplayedCornerRadius,
+            float endCropProgress, MomentMotion.Spec spatialSpec, int endAction,
+            boolean deferForIme) {
         final float startCropProgress = endAction == ANIMATION_CONVERT_FULLSCREEN ? 0f : 1f;
         final int generation = state.beginTransformAnimation(startScaleX, startScaleY,
                 startCenterX, startCenterY, startAlpha, startDisplayedCornerRadius,
                 startCropProgress);
         if (endAction == ANIMATION_ENTER_COMPACT) state.setCompactInputBlocked(true);
-        final SurfaceControl.Transaction startTransaction = task.getSyncTransaction();
-        state.apply(startTransaction, false /* showHandle */);
+        state.apply(task.getSyncTransaction(), false /* showHandle */);
         if (endAction == ANIMATION_RESTORE_COMPACT) {
             updateHandleWindowLocked(task);
         } else {
@@ -3269,14 +3289,14 @@ final class MomentController {
                     Math.round(endCenterY + contentCrop.height() * endScaleY / 2f));
         }
         final boolean[] settlingPosted = {false};
-        // IME/configuration changes can keep the task's sync transaction pending while app
-        // buffers redraw. Do not run the animation against an uncommitted initial pose: it
-        // would finish invisibly and the first presented frame would already be a small window.
-        // Use the same committed-frame handoff as the Moment open animation. The generation
-        // check in the runner discards starts after task removal or animation cancellation.
-        startTransaction.addTransactionCommittedListener(Runnable::run,
-                () -> mAnimationRunner.start(state, spatialSpec,
-                () -> state.isTransformAnimation(generation), (progress, effects) -> {
+        final boolean[] started = {false};
+        final Runnable launchRunner = () -> {
+            if (started[0]) {
+                return;
+            }
+            started[0] = true;
+            mAnimationRunner.start(state, spatialSpec,
+                    () -> state.isTransformAnimation(generation), (progress, effects) -> {
                 final float cropProgress = lerp(startCropProgress, endCropProgress, effects);
                 final float cropWidth = lerp(baseBounds.width(), contentCrop.width(), cropProgress);
                 final float cropHeight = lerp(baseBounds.height(), contentCrop.height(), cropProgress);
@@ -3323,8 +3343,26 @@ final class MomentController {
                         }
                     });
                 }
-                }, () -> mService.mH.post(() -> onTaskTransformAnimationFinished(task.mTaskId,
-                        state, generation, endScaleX, endCenterX, endCenterY, endAction))));
+            }, () -> mService.mH.post(() -> onTaskTransformAnimationFinished(task.mTaskId,
+                    state, generation, endScaleX, endCenterX, endCenterY, endAction)));
+        };
+        // Apply the initial pose on a local transaction so the committed callback is never lost
+        // if task.getSyncTransaction() is parceled across Binder into a Shell Transition. When
+        // converting while IME is visible, allow a brief settle window so the keyboard hide and
+        // newly revealed underlying surface do not swallow the shrink animation.
+        final long imeSettleDelayMs = deferForIme ? 80L : 0L;
+        try (SurfaceControl.Transaction localStart = mService.mTransactionFactory.get()) {
+            state.apply(localStart, false /* showHandle */);
+            localStart.addTransactionCommittedListener(Runnable::run, () -> {
+                if (imeSettleDelayMs > 0L) {
+                    mService.mAnimationHandler.postDelayed(launchRunner, imeSettleDelayMs);
+                } else {
+                    mService.mAnimationHandler.post(launchRunner);
+                }
+            });
+            localStart.apply();
+        }
+        mService.mAnimationHandler.postDelayed(launchRunner, imeSettleDelayMs + 120L);
     }
 
     private float getDisplayCornerRadiusLocked(Task task) {
