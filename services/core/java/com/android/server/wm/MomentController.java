@@ -264,9 +264,30 @@ final class MomentController {
         });
     }
 
+    private int resolveSettingsUserId(int userId) {
+        if (mService.mUmInternal != null) {
+            final int parentId = mService.mUmInternal.getProfileParentId(userId);
+            if (parentId != UserHandle.USER_NULL) {
+                return parentId;
+            }
+        }
+        return userId;
+    }
+
+    private boolean isCurrentProfileUser(int userId) {
+        return userId == mService.mCurrentUserId
+                || resolveSettingsUserId(userId) == mService.mCurrentUserId;
+    }
+
     boolean isEnabledForUser(int userId) {
-        return Settings.Secure.getIntForUser(mService.mContext.getContentResolver(),
-                Settings.Secure.MOMENT_ENABLED, 0, userId) != 0;
+        if (Settings.Secure.getIntForUser(mService.mContext.getContentResolver(),
+                Settings.Secure.MOMENT_ENABLED, 0, userId) != 0) {
+            return true;
+        }
+        final int parentId = resolveSettingsUserId(userId);
+        return parentId != userId
+                && Settings.Secure.getIntForUser(mService.mContext.getContentResolver(),
+                        Settings.Secure.MOMENT_ENABLED, 0, parentId) != 0;
     }
 
     void setAppJumpSettingsFromSettings(int userId, boolean enabled, String packages) {
@@ -1427,7 +1448,7 @@ final class MomentController {
         final Task task = mService.mRoot.anyTaskForId(taskId);
         final Task root = task != null ? task.getRootTask() : null;
         return mEnabled && root != null && root.isLeafTask()
-                && root.mUserId == mService.mCurrentUserId
+                && isCurrentProfileUser(root.mUserId)
                 && root.getDisplayId() == displayId && root.isActivityTypeStandard()
                 && root.getWindowingMode() == WINDOWING_MODE_FULLSCREEN
                 && root.topRunningActivity() != null
@@ -2072,7 +2093,7 @@ final class MomentController {
             if (displayContent == null || (side != -1 && side != 1)) return false;
             final CompactCollection collection = mCompactCollections.get(
                     compactCollectionKey(task.getDisplayId(), side));
-            if (task.mUserId != mService.mCurrentUserId
+            if (!isCurrentProfileUser(task.mUserId)
                     || (collection != null && isCompactCollectionAnimatingLocked(collection))) {
                 return false;
             }
@@ -2150,7 +2171,7 @@ final class MomentController {
                     || isCompactCollectionAnimatingLocked(collection)) return false;
             final Task task = mService.mRoot.anyTaskForId(collection.tasks.get(0));
             final MomentTaskSurfaceState state = getStateLocked(task);
-            if (task == null || state == null || task.mUserId != mService.mCurrentUserId) return false;
+            if (task == null || state == null || !isCurrentProfileUser(task.mUserId)) return false;
             collection.singleDragging = true;
             collection.pullDownX = x;
             collection.pullLastX = x;
@@ -2418,7 +2439,7 @@ final class MomentController {
                     if (task != null && state != null && state.isMomentCompact()
                             && task.isAttached() && task.getWindowingMode() == WINDOWING_MODE_MOMENT
                             && task.getDisplayId() == collection.displayId
-                            && task.mUserId == mService.mCurrentUserId) continue;
+                            && isCurrentProfileUser(task.mUserId)) continue;
                     collection.tasks.remove(j);
                     if (collection.pullWindow != null) {
                         collection.pullWindow.destroy();
@@ -2467,7 +2488,7 @@ final class MomentController {
             final MomentTaskSurfaceState state = mStates.get(id);
             if (task == null || state == null || !state.isMomentCompact()
                     || task.getDisplayId() != collection.displayId
-                    || task.mUserId != mService.mCurrentUserId || !task.isAttached()) continue;
+                    || !isCurrentProfileUser(task.mUserId) || !task.isAttached()) continue;
             if (anchor == null || task.compareTo(anchor) < 0) anchor = task;
             visible |= task.isVisibleRequested() && task.topRunningActivity() != null
                     && task.topRunningActivity().isVisibleRequested()
@@ -3557,7 +3578,7 @@ final class MomentController {
     private void exitAllForUserLocked(int userId) {
         final ArrayList<Task> tasks = new ArrayList<>();
         forAllMomentTasksLocked(task -> {
-            if (task.mUserId == userId) {
+            if (task.mUserId == userId || resolveSettingsUserId(task.mUserId) == userId) {
                 tasks.add(task);
             }
         });

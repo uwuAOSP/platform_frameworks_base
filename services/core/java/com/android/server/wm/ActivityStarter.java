@@ -1474,10 +1474,7 @@ class ActivityStarter {
         if (checkedOptions != null
                 && checkedOptions.getLaunchWindowingMode() == WINDOWING_MODE_MOMENT
                 && !mService.mWindowManager.mMomentController.isEnabledForUser(userId)) {
-            abort = true;
-            UiThread.getHandler().post(() -> Toast.makeText(mService.mContext,
-                    com.android.internal.R.string.moment_launch_disabled,
-                    Toast.LENGTH_SHORT).show());
+            checkedOptions.setLaunchWindowingMode(WINDOWING_MODE_UNDEFINED);
         }
 
         if (abort) {
