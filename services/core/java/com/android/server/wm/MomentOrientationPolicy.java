@@ -16,13 +16,21 @@ final class MomentOrientationPolicy {
     private MomentOrientationPolicy() {}
 
     static int resolve(ActivityRecord activity, Rect currentBounds, int displayOrientation) {
-        // Fixed, reverse, locked and natural-orientation requests are resolved by WM, including
-        // its per-app overrides. Flexible requests follow the existing display, not a new sensor
-        // listener that could rotate the desktop on behalf of the floating activity.
-        return resolve(activity != null ? activity.getRequestedConfigurationOrientation() : 0,
-                activity != null ? activity.getOverrideOrientation()
-                        : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
-                currentBounds, displayOrientation);
+        if (activity == null) {
+            return resolve(0, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                    currentBounds, displayOrientation);
+        }
+        // Read the activity's raw requested orientation first so large-screen universal
+        // resizability cannot clear fixed portrait requests into UNSPECIFIED.
+        final int rawRequested = activity.getRequestedOrientation();
+        final int rawConfigOrientation = activity.getRequestedConfigurationOrientation(
+                false /* forDisplay */, rawRequested);
+        if (rawConfigOrientation == ORIENTATION_LANDSCAPE
+                || rawConfigOrientation == ORIENTATION_PORTRAIT) {
+            return resolve(rawConfigOrientation, rawRequested, currentBounds, displayOrientation);
+        }
+        return resolve(activity.getRequestedConfigurationOrientation(),
+                activity.getOverrideOrientation(), currentBounds, displayOrientation);
     }
 
     static int resolve(int requestedConfigurationOrientation, int requestedOrientation,
@@ -36,17 +44,17 @@ final class MomentOrientationPolicy {
             case ActivityInfo.SCREEN_ORIENTATION_FULL_USER:
             case ActivityInfo.SCREEN_ORIENTATION_SENSOR:
             case ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR:
-                return displayOrientation == ORIENTATION_LANDSCAPE
-                        ? ORIENTATION_LANDSCAPE : ORIENTATION_PORTRAIT;
+                // Flexible requests default to portrait 9:16 rather than following a landscape
+                // display or tablet desktop into a wide floating window.
+                return ORIENTATION_PORTRAIT;
             default:
-                // UNSPECIFIED and BEHIND retain the task's content orientation. In particular,
-                // a temporary SDK page must not silently turn an existing landscape task upright.
+                // UNSPECIFIED and BEHIND retain an existing Moment task's content orientation
+                // so a temporary SDK page does not silently turn a landscape task upright.
                 if (!currentBounds.isEmpty()) {
                     return currentBounds.width() > currentBounds.height()
                             ? ORIENTATION_LANDSCAPE : ORIENTATION_PORTRAIT;
                 }
-                return displayOrientation == ORIENTATION_LANDSCAPE
-                        ? ORIENTATION_LANDSCAPE : ORIENTATION_PORTRAIT;
+                return ORIENTATION_PORTRAIT;
         }
     }
 }

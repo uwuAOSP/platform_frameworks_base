@@ -70,7 +70,12 @@ final class MomentController {
 
     private static final String SYSTEM_PACKAGE_NAME = "android";
     private static final float DEFAULT_SCALE = 0.55f;
-    private static final float LANDSCAPE_DEFAULT_SCALE = 0.40f;
+    private static final float PHONE_LANDSCAPE_PORTRAIT_CONTENT_SCALE = 0.44f;
+    private static final float PHONE_LANDSCAPE_LANDSCAPE_CONTENT_SCALE = 0.65f;
+    private static final float TABLET_DEFAULT_SCALE = 0.85f;
+    private static final float TABLET_COMPACT_SCALE = 0.32f;
+    private static final float COMPACT_MIN_SCALE = 0.16f;
+    private static final float COMPACT_MAX_HEIGHT_FRACTION = 0.32f;
     private static final float MIN_SCALE = 0.25f;
     private static final float MAX_SCALE = 1.0f;
     private static final float COMPACT_EPSILON = 0.001f;
@@ -1479,7 +1484,7 @@ final class MomentController {
             // focus and IME callbacks. Those callbacks must never observe an ordinary Moment
             // or start a competing normal-size layout transition during Compact conversion.
             if (compact) {
-                final float restoreScale = clampScaleLocked(rootTask, state, mDefaultScale);
+                final float restoreScale = getDefaultScaleForDisplayLocked(rootTask, state);
                 state.setScale(MIN_SCALE);
                 if (handoffBounds != null) {
                     // enterCompact updates focus/IME and can re-enter layout synchronously.
@@ -1493,7 +1498,9 @@ final class MomentController {
             ensureMomentTaskLayoutLocked(rootTask, state);
             constrainMomentPositionLocked(rootTask, state);
             if (compact) {
-                state.setScale(clampScaleLocked(rootTask, state, MIN_SCALE));
+                final float compactScale = getCompactScaleLocked(rootTask, state);
+                state.setScale(compactScale);
+                state.setCompactScale(compactScale);
                 final Rect cropBounds = state.getContentCrop();
                 final Rect safe = new Rect();
                 getMomentSafeBoundsLocked(rootTask, safe);
@@ -1894,15 +1901,17 @@ final class MomentController {
             }
             state.enterCompact(restoreScale > MIN_SCALE + COMPACT_EPSILON
                     ? clampScaleLocked(task, state, restoreScale)
-                    : clampScaleLocked(task, state, mDefaultScale));
+                    : getDefaultScaleForDisplayLocked(task, state));
+            final float endScale = getCompactScaleLocked(task, state);
+            state.setCompactScale(endScale);
             final Rect safe = new Rect();
             getMomentSafeBoundsLocked(task, safe);
             final Rect crop = state.getContentCrop();
-            startTaskTransformAnimationLocked(task, state, state.getScale(),
-                    safe.right - crop.width() * state.getScale() / 2f,
+            startTaskTransformAnimationLocked(task, state, endScale,
+                    safe.right - crop.width() * endScale / 2f,
                     safe.top + 32 * getDensityLocked(task)
-                            + crop.height() * state.getScale() / 2f,
-                    1f, MomentGeometry.getCornerRadius(getDensityLocked(task)) * state.getScale(),
+                            + crop.height() * endScale / 2f,
+                    1f, MomentGeometry.getCornerRadius(getDensityLocked(task)) * endScale,
                     1f, MomentMotion.DEFAULT_SPATIAL, ANIMATION_ENTER_COMPACT);
         }
     }
@@ -1917,7 +1926,7 @@ final class MomentController {
                     || state.isTransformAnimating()) {
                 return;
             }
-            final float endScale = clampScaleLocked(task, state, MIN_SCALE);
+            final float endScale = getCompactScaleLocked(task, state);
             final Rect safe = new Rect();
             getMomentSafeBoundsLocked(task, safe);
             final Rect crop = state.getContentCrop();
@@ -2036,12 +2045,7 @@ final class MomentController {
                     && collection.tasks.size() >= MAX_STASHED_COMPACTS) {
                 return false;
             }
-            if (displayContent == null || displayContent.getDisplayInfo().displayCutout == null) {
-                return true;
-            }
-            return side < 0
-                    ? displayContent.getDisplayInfo().displayCutout.getSafeInsetLeft() == 0
-                    : displayContent.getDisplayInfo().displayCutout.getSafeInsetRight() == 0;
+            return true;
         }
     }
 
@@ -2742,9 +2746,18 @@ final class MomentController {
             task.setBounds(desiredBounds);
         }
         final float maxScale = calculateMomentMaxScaleLocked(task);
-        state.updateLandscapeLayout(landscape, LANDSCAPE_DEFAULT_SCALE, maxScale);
-        if (!landscape && state.getScale() > maxScale) {
-            state.setScale(maxScale);
+        final int physicalShortEdge = Math.min(displayBounds.width(), displayBounds.height());
+        final boolean largeScreen = MomentGeometry.isLargeScreen(
+                physicalShortEdge, displayContent.getDisplayMetrics().density);
+        final boolean contentLandscape = desiredBounds.width() > desiredBounds.height();
+        final float targetDefaultScale = getTargetDefaultScale(
+                largeScreen, landscape, contentLandscape);
+        state.updateDisplayLayout(largeScreen, landscape, contentLandscape,
+                targetDefaultScale, maxScale);
+        if (state.isMomentCompact() && !state.isCompactDragging()) {
+            final float compactScale = getCompactScaleLocked(task, state);
+            state.setScale(compactScale);
+            state.setCompactScale(compactScale);
         }
         if (!boundsChanged) {
             return;
@@ -2772,6 +2785,56 @@ final class MomentController {
                     MomentGeometry.getCornerRadius(getDensityLocked(task)) * endScale,
                     1f, MomentMotion.DEFAULT_SPATIAL, ANIMATION_CHANGE_LAYOUT);
         }
+    }
+
+    private float getTargetDefaultScale(boolean largeScreen, boolean displayLandscape,
+            boolean contentLandscape) {
+        if (largeScreen) {
+            return TABLET_DEFAULT_SCALE;
+        }
+        if (displayLandscape) {
+            return contentLandscape
+                    ? PHONE_LANDSCAPE_LANDSCAPE_CONTENT_SCALE
+                    : PHONE_LANDSCAPE_PORTRAIT_CONTENT_SCALE;
+        }
+        return mDefaultScale;
+    }
+
+    private float getDefaultScaleForDisplayLocked(Task task, MomentTaskSurfaceState state) {
+        final DisplayContent displayContent = task.getDisplayContent();
+        if (displayContent == null) {
+            return clampScaleLocked(task, state, mDefaultScale);
+        }
+        final Rect displayBounds = displayContent.getBounds();
+        final int physicalShortEdge = Math.min(displayBounds.width(), displayBounds.height());
+        final boolean largeScreen = MomentGeometry.isLargeScreen(
+                physicalShortEdge, displayContent.getDisplayMetrics().density);
+        final boolean displayLandscape = displayBounds.width() > displayBounds.height();
+        final Rect crop = state.getContentCrop();
+        final boolean contentLandscape = crop.width() > crop.height();
+        return clampScaleLocked(task, state, getTargetDefaultScale(
+                largeScreen, displayLandscape, contentLandscape));
+    }
+
+    private float getCompactScaleLocked(Task task, MomentTaskSurfaceState state) {
+        final DisplayContent displayContent = task.getDisplayContent();
+        final float maxScale = calculateMomentMaxScaleLocked(task);
+        if (displayContent == null) {
+            return Math.min(maxScale, MIN_SCALE);
+        }
+        final Rect displayBounds = displayContent.getBounds();
+        final int physicalShortEdge = Math.min(displayBounds.width(), displayBounds.height());
+        final boolean largeScreen = MomentGeometry.isLargeScreen(
+                physicalShortEdge, displayContent.getDisplayMetrics().density);
+        final Rect safe = new Rect();
+        getMomentSafeBoundsLocked(task, safe);
+        final Rect crop = state.getContentCrop();
+        final float maxByHeight = crop.height() > 0
+                ? (safe.height() * COMPACT_MAX_HEIGHT_FRACTION) / crop.height()
+                : MIN_SCALE;
+        final float desired = largeScreen ? TABLET_COMPACT_SCALE : MIN_SCALE;
+        final float bounded = Math.min(desired, maxByHeight);
+        return Math.max(COMPACT_MIN_SCALE, Math.min(maxScale, bounded));
     }
 
     private float calculateMomentMaxScaleLocked(Task task) {
@@ -2809,22 +2872,23 @@ final class MomentController {
         final float handleHeight = MomentGeometry.getBottomHandleHeight(
                 surfaceBounds.width(), density);
         final float handleCenterOffset = HANDLE_AREA_HEIGHT_DP * density / 2f;
-        final float minCenterY = safeBounds.top - handleCenterOffset
-                + handleHeight / 2f - halfHeight;
         final boolean landscape = displayContent.getBounds().width()
                 > displayContent.getBounds().height();
 
         final float minCenterX;
         final float maxCenterX;
+        final float minCenterY;
         final float maxCenterY;
         if (landscape) {
             minCenterX = safeBounds.left + halfWidth;
             maxCenterX = safeBounds.right - halfWidth;
+            minCenterY = safeBounds.top + halfHeight;
             maxCenterY = safeBounds.bottom - handleCenterOffset - handleHeight / 2f - halfHeight;
         } else {
             final float bottomHandleHalfWidth = surfaceBounds.width() / 6f;
             minCenterX = safeBounds.left + bottomHandleHalfWidth;
             maxCenterX = safeBounds.right - bottomHandleHalfWidth;
+            minCenterY = safeBounds.top - handleCenterOffset + handleHeight / 2f - halfHeight;
             final float maxTaskBottom = safeBounds.bottom - handleCenterOffset - handleHeight / 2f;
             maxCenterY = maxTaskBottom - halfHeight;
         }

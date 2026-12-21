@@ -43,9 +43,15 @@ import com.android.internal.dynamicanimation.animation.SpringAnimation;
 final class MomentCompactDismissWindow {
 
     private static final int OVERLAY_HEIGHT_DP = 548;
+    private static final int SHORT_SCREEN_HEIGHT_DP = 500;
+    private static final float SHORT_SCREEN_OVERLAY_HEIGHT_FRACTION = 0.45f;
     private static final int TARGET_ICON_SIZE_DP = 32;
+    private static final int SHORT_SCREEN_TARGET_SIZE_DP = 72;
+    private static final int SHORT_SCREEN_TARGET_ICON_SIZE_DP = 24;
     private static final int TARGET_BOTTOM_MARGIN_DP = 50;
+    private static final int SHORT_SCREEN_TARGET_BOTTOM_MARGIN_DP = 20;
     private static final float MAGNET_RADIUS_MULTIPLIER = 1.25f;
+    private static final float SHORT_SCREEN_MAGNET_RADIUS_MULTIPLIER = 1.6f;
     private static final float MAGNETIZED_TARGET_SCALE = 1.15f;
 
     private final Context mContext;
@@ -63,6 +69,7 @@ final class MomentCompactDismissWindow {
     private int mTargetCenterY;
     private float mTargetCenterLocalY;
     private float mTargetRadius;
+    private float mTargetIconSize;
     private float mMagnetRadius;
 
     MomentCompactDismissWindow(Context context, Task task) {
@@ -126,13 +133,24 @@ final class MomentCompactDismissWindow {
     private void updateLayoutParams() {
         final int screenWidth = mContext.getResources().getDisplayMetrics().widthPixels;
         final int screenHeight = mContext.getResources().getDisplayMetrics().heightPixels;
-        final int overlayHeight = Math.min(screenHeight, dpToPx(OVERLAY_HEIGHT_DP));
+        final boolean shortScreen = screenHeight < dpToPx(SHORT_SCREEN_HEIGHT_DP);
+        final int overlayHeight = shortScreen
+                ? Math.min(Math.round(screenHeight * SHORT_SCREEN_OVERLAY_HEIGHT_FRACTION),
+                        dpToPx(OVERLAY_HEIGHT_DP))
+                : Math.min(screenHeight, dpToPx(OVERLAY_HEIGHT_DP));
         final int navigationBarInset = getNavigationBarInset();
-        mTargetRadius = dpToPx(COMPACT_DISMISS_TARGET_SIZE_DP) / 2f;
-        mMagnetRadius = mTargetRadius * 2f * MAGNET_RADIUS_MULTIPLIER;
+        mTargetRadius = dpToPx(shortScreen
+                ? SHORT_SCREEN_TARGET_SIZE_DP : COMPACT_DISMISS_TARGET_SIZE_DP) / 2f;
+        mTargetIconSize = dpToPx(shortScreen
+                ? SHORT_SCREEN_TARGET_ICON_SIZE_DP : TARGET_ICON_SIZE_DP);
+        mMagnetRadius = shortScreen
+                ? mTargetRadius * SHORT_SCREEN_MAGNET_RADIUS_MULTIPLIER
+                : mTargetRadius * 2f * MAGNET_RADIUS_MULTIPLIER;
         mTargetCenterX = screenWidth / 2;
         mTargetCenterY = Math.round(screenHeight - navigationBarInset
-                - dpToPx(TARGET_BOTTOM_MARGIN_DP) - mTargetRadius);
+                - dpToPx(shortScreen
+                        ? SHORT_SCREEN_TARGET_BOTTOM_MARGIN_DP : TARGET_BOTTOM_MARGIN_DP)
+                - mTargetRadius);
         mTargetCenterLocalY = mTargetCenterY - (screenHeight - overlayHeight);
         mLayoutParams.type = TYPE_NAVIGATION_BAR_PANEL;
         mLayoutParams.format = TRANSLUCENT;
@@ -323,7 +341,7 @@ final class MomentCompactDismissWindow {
             final float centerY = mTargetCenterLocalY + mCircleTranslationY;
             canvas.drawCircle(centerX, centerY, radius, mCirclePaint);
 
-            final float iconHalf = dpToPx(TARGET_ICON_SIZE_DP) * 7f / 24f * targetScale;
+            final float iconHalf = mTargetIconSize * 7f / 24f * targetScale;
             canvas.drawLine(centerX - iconHalf, centerY - iconHalf,
                     centerX + iconHalf, centerY + iconHalf, mIconPaint);
             canvas.drawLine(centerX + iconHalf, centerY - iconHalf,

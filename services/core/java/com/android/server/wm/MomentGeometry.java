@@ -23,6 +23,8 @@ import android.graphics.RectF;
 final class MomentGeometry {
 
     static final float DEFAULT_CONTENT_ASPECT_RATIO = 16f / 9f;
+    static final int LARGE_SCREEN_MIN_SHORT_EDGE_DP = 600;
+    static final int MAX_LOGICAL_SHORT_EDGE_DP = 412;
     static final int CORNER_RADIUS_DP = 28;
     static final int HANDLE_AREA_HEIGHT_DP = 18;
     static final int MIN_HANDLE_HEIGHT_DP = 2;
@@ -33,6 +35,19 @@ final class MomentGeometry {
 
 
     private MomentGeometry() {
+    }
+
+    static boolean isLargeScreen(int physicalShortEdgePx, float density) {
+        return density > 0f && (physicalShortEdgePx / density) >= LARGE_SCREEN_MIN_SHORT_EDGE_DP;
+    }
+
+    /** Caps logical task width on tablets so Moment apps keep phone-sized layouts. */
+    static int getLogicalShortEdge(int physicalShortEdgePx, float density) {
+        if (isLargeScreen(physicalShortEdgePx, density)) {
+            return Math.max(1, Math.min(physicalShortEdgePx,
+                    Math.round(dpToPx(density, MAX_LOGICAL_SHORT_EDGE_DP))));
+        }
+        return Math.max(1, physicalShortEdgePx);
     }
 
     /** The ratio describes visible content, excluding the simulated system bars. */

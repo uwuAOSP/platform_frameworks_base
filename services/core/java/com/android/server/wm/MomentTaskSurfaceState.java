@@ -71,13 +71,20 @@ final class MomentTaskSurfaceState {
     private float mAnimatedDisplayedCornerRadius;
     private float mCornerRadius;
     private int mAnimationGeneration;
-    private boolean mLandscapeLayout;
+    private static final int LAYOUT_MODE_UNSET = 0;
+    private static final int LAYOUT_MODE_PHONE_PORTRAIT = 1;
+    private static final int LAYOUT_MODE_PHONE_LANDSCAPE_PORTRAIT_CONTENT = 2;
+    private static final int LAYOUT_MODE_PHONE_LANDSCAPE_LANDSCAPE_CONTENT = 3;
+    private static final int LAYOUT_MODE_LARGE_SCREEN = 4;
+
+    private int mLayoutMode = LAYOUT_MODE_UNSET;
     private float mScaleBeforeLandscape;
     private volatile MomentLayoutSnapshot mLayoutSnapshot;
     private final Rect mFixedLayoutDisplayBounds = new Rect();
     private final Rect mFixedLayoutBounds = new Rect();
     private final InsetsState mFixedLayoutInsets = new InsetsState();
     private int mFixedLayoutRotation = -1;
+    private int mFixedLayoutShortEdge = -1;
     private boolean mUpdatingLayout;
 
     MomentTaskSurfaceState(Task task, float scale) {
@@ -93,20 +100,43 @@ final class MomentTaskSurfaceState {
         mScale = scale;
     }
 
-    void updateLandscapeLayout(boolean landscape, float defaultScale, float maxScale) {
-        if (landscape && !mLandscapeLayout) {
-            mScaleBeforeLandscape = mMomentCompact ? mCompactRestoreScale : mScale;
-            mScale = Math.min(mScale, defaultScale);
-            mLandscapeLayout = true;
-        } else if (!landscape && mLandscapeLayout) {
+    void updateDisplayLayout(boolean largeScreen, boolean displayLandscape,
+            boolean contentLandscape, float targetDefaultScale, float maxScale) {
+        final int newMode;
+        if (largeScreen) {
+            newMode = LAYOUT_MODE_LARGE_SCREEN;
+        } else if (!displayLandscape) {
+            newMode = LAYOUT_MODE_PHONE_PORTRAIT;
+        } else if (contentLandscape) {
+            newMode = LAYOUT_MODE_PHONE_LANDSCAPE_LANDSCAPE_CONTENT;
+        } else {
+            newMode = LAYOUT_MODE_PHONE_LANDSCAPE_PORTRAIT_CONTENT;
+        }
+        if (mLayoutMode == LAYOUT_MODE_UNSET) {
             if (!mMomentCompact) {
-                mScale = mScaleBeforeLandscape;
+                mScale = Math.min(targetDefaultScale, maxScale);
             }
-            mLandscapeLayout = false;
+            mLayoutMode = newMode;
             return;
         }
-        if (landscape) {
-            mScale = Math.min(mScale, maxScale);
+        if (mLayoutMode != newMode) {
+            if (mLayoutMode == LAYOUT_MODE_PHONE_PORTRAIT) {
+                mScaleBeforeLandscape = mMomentCompact ? mCompactRestoreScale : mScale;
+            }
+            if (!mMomentCompact) {
+                if (newMode == LAYOUT_MODE_PHONE_PORTRAIT && mScaleBeforeLandscape > 0f) {
+                    mScale = Math.min(mScaleBeforeLandscape, maxScale);
+                } else if (newMode == LAYOUT_MODE_PHONE_LANDSCAPE_PORTRAIT_CONTENT) {
+                    mScale = Math.min(mScale, Math.min(targetDefaultScale, maxScale));
+                } else {
+                    mScale = Math.min(targetDefaultScale, maxScale);
+                }
+            }
+            mLayoutMode = newMode;
+            return;
+        }
+        if (!mMomentCompact && mScale > maxScale) {
+            mScale = maxScale;
         }
     }
 
@@ -135,16 +165,22 @@ final class MomentTaskSurfaceState {
 
     Rect getFixedAspectRatioBounds(DisplayContent displayContent) {
         final ActivityRecord activity = mTask.topRunningActivity();
-        final boolean landscape = MomentOrientationPolicy.resolve(activity, mTask.getBounds(),
+        // Only pass prior Moment bounds, never stale fullscreen display bounds from before entry.
+        final Rect currentMomentBounds = mFixedLayoutRotation != -1
+                ? mFixedLayoutBounds : new Rect();
+        final boolean landscape = MomentOrientationPolicy.resolve(activity, currentMomentBounds,
                 displayContent.getConfiguration().orientation)
                         == Configuration.ORIENTATION_LANDSCAPE;
         final Rect displayBounds = displayContent.getBounds();
-        final int shortEdge = Math.min(displayBounds.width(), displayBounds.height());
+        final int physicalShortEdge = Math.min(displayBounds.width(), displayBounds.height());
+        final int shortEdge = MomentGeometry.getLogicalShortEdge(
+                physicalShortEdge, displayContent.getDisplayMetrics().density);
         final int rotation = landscape
                 ? displayContent.getDisplayRotation().getLandscapeRotation()
                 : displayContent.getDisplayRotation().getPortraitRotation();
         final InsetsState rawInsets = displayContent.getInsetsStateController().getRawInsetsState();
-        if (mFixedLayoutRotation == rotation && mFixedLayoutDisplayBounds.equals(displayBounds)
+        if (mFixedLayoutRotation == rotation && mFixedLayoutShortEdge == shortEdge
+                && mFixedLayoutDisplayBounds.equals(displayBounds)
                 && mFixedLayoutInsets.equals(rawInsets)) {
             return new Rect(mFixedLayoutBounds);
         }
@@ -165,6 +201,7 @@ final class MomentTaskSurfaceState {
         mFixedLayoutDisplayBounds.set(displayBounds);
         mFixedLayoutInsets.set(rawInsets, true /* copySources */);
         mFixedLayoutRotation = rotation;
+        mFixedLayoutShortEdge = shortEdge;
         return new Rect(mFixedLayoutBounds);
     }
 
@@ -250,6 +287,10 @@ final class MomentTaskSurfaceState {
 
     float getCompactScale() {
         return mCompactScale;
+    }
+
+    void setCompactScale(float scale) {
+        mCompactScale = scale;
     }
 
     int getCompactStashedSide() {
@@ -768,7 +809,18 @@ final class MomentTaskSurfaceState {
         final int width = Math.round(mContentCrop.width() * mScale);
         final int height = Math.round(mContentCrop.height() * mScale);
         if (!mHasUserCenter) {
-            mCenter.set(displayBounds.centerX(), displayBounds.centerY());
+            if (displayContent != null) {
+                final Rect safe = new Rect();
+                displayContent.getStableRect(safe);
+                final float density = getDensity();
+                final int margin = Math.round(5f * density);
+                safe.inset(margin, margin);
+                final int handleOffset = Math.round(
+                        MomentGeometry.HANDLE_AREA_HEIGHT_DP * density / 2f);
+                mCenter.set(safe.centerX(), safe.centerY() - handleOffset);
+            } else {
+                mCenter.set(displayBounds.centerX(), displayBounds.centerY());
+            }
         }
         final int left = mCenter.x - width / 2;
         final int top = mCenter.y - height / 2 + Math.round(mImeOffset);

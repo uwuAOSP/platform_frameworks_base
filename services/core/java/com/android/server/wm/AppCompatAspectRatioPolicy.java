@@ -299,7 +299,8 @@ class AppCompatAspectRatioPolicy {
                 // Camera compat mode is an exception to this, where the activity is letterboxed
                 // to an aspect ratio commonly found on phones, e.g. 16:9, to avoid issues like
                 // stretching of the camera preview.
-                || (task.getWindowingMode() == WINDOWING_MODE_FREEFORM
+                || ((task.getWindowingMode() == WINDOWING_MODE_FREEFORM
+                        || task.getWindowConfiguration().isMomentWindowingMode())
                     && !mActivityRecord.shouldCreateAppCompatDisplayInsets()
                     && !AppCompatCameraPolicy.shouldCameraCompatControlAspectRatio(
                             mActivityRecord))) {
