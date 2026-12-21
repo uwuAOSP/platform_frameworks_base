@@ -139,9 +139,17 @@ final class MomentController {
     }
 
     private void captureLayoutSnapshotLocked(Task task, Rect crop) {
+        captureLayoutSnapshotLocked(task, crop, true /* showVeil */);
+    }
+
+    private void captureLayoutSnapshotLocked(Task task, Rect crop, boolean showVeil) {
         removeLayoutSnapshotLocked(task.mTaskId);
         final MomentLayoutSnapshot snapshot = new MomentLayoutSnapshot(task);
-        snapshot.capture(crop);
+        if (showVeil) {
+            snapshot.capture(crop);
+        } else {
+            snapshot.captureObserverOnly();
+        }
         if (!snapshot.isValid()) {
             return;
         }
@@ -1476,7 +1484,7 @@ final class MomentController {
                     mDefaultScale);
             final Rect crop = new Rect(taskBounds);
             crop.offsetTo(0, 0);
-            captureLayoutSnapshotLocked(rootTask, crop);
+            captureLayoutSnapshotLocked(rootTask, crop, handoffBounds == null);
             state.setLayoutSnapshot(mLayoutSnapshots.get(rootTask.mTaskId));
             state.prepareForFullscreenConversion();
             mStates.put(rootTask.mTaskId, state);

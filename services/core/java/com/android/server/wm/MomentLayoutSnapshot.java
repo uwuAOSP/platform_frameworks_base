@@ -35,6 +35,7 @@ final class MomentLayoutSnapshot {
     private float mParentScaleX = 1f;
     private float mParentScaleY = 1f;
     private boolean mDestroyed;
+    private boolean mObserverOnly;
     private boolean mRevealing;
     private SpringAnimation mFade;
     private int mExpectedWindowingMode;
@@ -129,8 +130,17 @@ final class MomentLayoutSnapshot {
         }
     }
 
-    synchronized boolean isValid() {
+    /** Tracks layout draw completion without creating a visible cover or app icon layer. */
+    synchronized void captureObserverOnly() {
+        mObserverOnly = true;
+    }
+
+    private boolean hasSurface() {
         return !mDestroyed && mBackground != null && mBackground.isValid();
+    }
+
+    synchronized boolean isValid() {
+        return !mDestroyed && (mObserverOnly || (mBackground != null && mBackground.isValid()));
     }
 
     synchronized void applyBounds(SurfaceControl.Transaction t, Rect bounds) {
@@ -139,7 +149,7 @@ final class MomentLayoutSnapshot {
 
     synchronized void applyBounds(SurfaceControl.Transaction t, Rect bounds,
             float parentScaleX, float parentScaleY) {
-        if (!isValid() || bounds.isEmpty()) {
+        if (!hasSurface() || bounds.isEmpty()) {
             return;
         }
         mVisibleBounds.set(bounds);
@@ -161,7 +171,7 @@ final class MomentLayoutSnapshot {
     synchronized void waitForLayout(boolean animationFinished) {
         mLayoutGeneration++;
         mRevealing = false;
-        if (isValid()) {
+        if (hasSurface()) {
             try (SurfaceControl.Transaction t = mTask.mWmService.mTransactionFactory.get()) {
                 t.setAlpha(mBackground, 1f).apply();
             }
@@ -211,6 +221,10 @@ final class MomentLayoutSnapshot {
             return;
         }
         mRevealing = true;
+        if (mObserverOnly || !hasSurface()) {
+            onFinished.run();
+            return;
+        }
         final int generation = mLayoutGeneration;
         mTask.mWmService.mAnimationHandler.post(() -> {
             synchronized (this) {
