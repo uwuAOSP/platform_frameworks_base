@@ -16,7 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal sealed interface MomentArcTarget {
-    data class App(val packageName: String) : MomentArcTarget
+    data class App(val packageName: String, val userId: Int = UserHandle.USER_CURRENT) : MomentArcTarget
     data class Shortcut(val packageName: String, val shortcutId: String, val userId: Int) : MomentArcTarget
     data class Activity(val component: ComponentName, val userId: Int) : MomentArcTarget
 }
@@ -34,20 +34,33 @@ internal fun momentArcConfiguredTargets(
 }
 
 /** Runs on the caller's background dispatcher; each row launches the activity it was loaded from. */
-internal suspend fun loadMomentArcApps(context: Context, user: UserHandle): List<MomentArcApp> {
+internal suspend fun loadMomentArcApps(context: Context, user: UserHandle): List<MomentArcApp> =
+    loadMomentArcApps(context, listOf(user))
+
+internal suspend fun loadMomentArcApps(context: Context, users: List<UserHandle>): List<MomentArcApp> {
     val launcherApps = context.getSystemService(LauncherApps::class.java)
-    val activities = launcherApps.getActivityList(null, user)
-        .sortedBy { it.componentName.flattenToString() }
-        .distinctBy { it.componentName.packageName }
-    return activities.mapNotNull { activity ->
-        currentCoroutineContext().ensureActive()
-        runCatching {
-            MomentArcApp(
-                activity.componentName.flattenToString(), activity.label.toString(),
-                activity.getBadgedIcon(context.resources.displayMetrics.densityDpi),
-                MomentArcTarget.Activity(activity.componentName, user.identifier),
-            )
-        }.getOrNull()
+    val densityDpi = context.resources.displayMetrics.densityDpi
+    return buildList {
+        for (user in users.distinctBy { it.identifier }) {
+            currentCoroutineContext().ensureActive()
+            val activities = runCatching { launcherApps.getActivityList(null, user) }
+                .getOrDefault(emptyList())
+                .sortedBy { it.componentName.flattenToString() }
+                .distinctBy { it.componentName.packageName }
+            for (activity in activities) {
+                currentCoroutineContext().ensureActive()
+                runCatching {
+                    add(
+                        MomentArcApp(
+                            "${user.identifier}:${activity.componentName.flattenToString()}",
+                            activity.label.toString(),
+                            activity.getBadgedIcon(densityDpi),
+                            MomentArcTarget.Activity(activity.componentName, user.identifier),
+                        )
+                    )
+                }
+            }
+        }
     }
 }
 

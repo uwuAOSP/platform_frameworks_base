@@ -50,7 +50,7 @@ constructor(
 
     private val packageCallback = object : LauncherApps.Callback() {
         private fun refresh(user: UserHandle) {
-            if (user == userTracker.userHandle) overlayView?.invalidateApps()
+            if (isActiveProfile(user.identifier)) overlayView?.invalidateApps()
         }
         override fun onPackageRemoved(packageName: String, user: UserHandle) = refresh(user)
         override fun onPackageAdded(packageName: String, user: UserHandle) = refresh(user)
@@ -132,32 +132,17 @@ constructor(
         view.setAppsLoader {
             withContext(backgroundDispatcher) {
                 val userContext = context.createContextAsUser(user, 0)
-                val pm = userContext.packageManager
+                val profiles = activeProfiles()
                 val arcApps = configuredTargets.mapNotNull { (slot, target) ->
                     currentCoroutineContext().ensureActive()
                     runCatching {
-                        val packageName = when (target) {
-                            is MomentArcTarget.App -> target.packageName
-                            is MomentArcTarget.Shortcut -> target.packageName
-                            is MomentArcTarget.Activity -> target.component.packageName
-                        }
-                        val app = pm.getApplicationInfo(packageName, 0)
-                        if (!app.enabled) return@runCatching null
-                        val shortcut = (target as? MomentArcTarget.Shortcut)?.let(::getShortcutInfo)
-                        if (target is MomentArcTarget.Shortcut && (shortcut == null || !shortcut.isEnabled)) {
-                            return@runCatching null
-                        }
-                        val label = shortcut?.shortLabel?.toString() ?: app.loadLabel(pm).toString()
-                        val icon = if (shortcut != null) {
-                            launcherApps.getShortcutBadgedIconDrawable(shortcut, context.resources.displayMetrics.densityDpi)
-                                ?: app.loadIcon(pm)
-                        } else app.loadIcon(pm)
+                        val (icon, label) = loadPresentation(target)
                         MomentArcApp("arc:$slot", label, icon, target)
                     }.getOrNull()
                 }
                 MomentArcApps(
                     arcApps,
-                    groupMomentArcApps(loadMomentArcApps(userContext, user), userContext.resources.configuration.locales[0]),
+                    groupMomentArcApps(loadMomentArcApps(userContext, profiles), userContext.resources.configuration.locales[0]),
                 )
             }
         }
@@ -238,15 +223,25 @@ constructor(
             .getOrNull()
 
     private fun loadPresentation(target: MomentArcTarget): Pair<Drawable, String> {
+        val densityDpi = context.resources.displayMetrics.densityDpi
         return when (target) {
-            is MomentArcTarget.App -> fallbackAppPresentation(target.packageName)
+            is MomentArcTarget.App -> {
+                val userId = resolveUserId(target.userId)
+                val activity = launcherApps.getActivityList(target.packageName, UserHandle.of(userId))
+                    .firstOrNull()
+                if (activity != null) {
+                    activity.getBadgedIcon(densityDpi) to activity.label.toString()
+                } else {
+                    fallbackAppPresentation(target.packageName, userId)
+                }
+            }
             is MomentArcTarget.Shortcut -> {
-                val info = getShortcutInfo(target) ?: return fallbackAppPresentation(target.packageName)
-                val fallback by lazy { fallbackAppPresentation(target.packageName) }
-                val icon = launcherApps.getShortcutBadgedIconDrawable(
-                    info,
-                    context.resources.displayMetrics.densityDpi,
-                ) ?: fallback.first
+                val info = getShortcutInfo(target)
+                    ?: return fallbackAppPresentation(target.packageName, target.userId)
+                check(info.isEnabled)
+                val fallback by lazy { fallbackAppPresentation(target.packageName, target.userId) }
+                val icon = launcherApps.getShortcutBadgedIconDrawable(info, densityDpi)
+                    ?: fallback.first
                 val label = info.shortLabel?.toString()?.takeIf { it.isNotBlank() }
                     ?: info.longLabel?.toString()?.takeIf { it.isNotBlank() }
                     ?: fallback.second
@@ -256,24 +251,32 @@ constructor(
                 val activity = launcherApps.getActivityList(
                     target.component.packageName, UserHandle.of(target.userId)
                 ).first { it.componentName == target.component }
-                activity.getBadgedIcon(context.resources.displayMetrics.densityDpi) to
-                    activity.label.toString()
+                activity.getBadgedIcon(densityDpi) to activity.label.toString()
             }
         }
     }
 
-    private fun fallbackAppPresentation(packageName: String): Pair<Drawable, String> {
-        val packageManager = currentUserContext().packageManager
+    private fun fallbackAppPresentation(packageName: String, userId: Int): Pair<Drawable, String> {
+        val userHandle = UserHandle.of(userId)
+        val userContext = context.createContextAsUser(userHandle, 0)
+        val packageManager = userContext.packageManager
         val appInfo = packageManager.getApplicationInfo(packageName, 0)
-        return appInfo.loadIcon(packageManager) to appInfo.loadLabel(packageManager).toString()
+        check(appInfo.enabled)
+        val rawIcon = appInfo.loadIcon(packageManager)
+        val icon = if (userId != userTracker.userId) {
+            packageManager.getUserBadgedIcon(rawIcon, userHandle)
+        } else {
+            rawIcon
+        }
+        return icon to appInfo.loadLabel(packageManager).toString()
     }
 
     private fun launch(target: MomentArcTarget): Boolean {
         val launched = when (target) {
-            is MomentArcTarget.App -> launchPackage(target.packageName)
+            is MomentArcTarget.App -> launchPackage(target.packageName, resolveUserId(target.userId))
             is MomentArcTarget.Shortcut -> launchShortcut(target)
             is MomentArcTarget.Activity -> runCatching {
-                check(target.userId == userTracker.userId)
+                check(isActiveProfile(target.userId))
                 check(launcherApps.isActivityEnabled(target.component, UserHandle.of(target.userId)))
                 val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .setComponent(target.component)
@@ -285,17 +288,32 @@ constructor(
         return launched
     }
 
-    private fun launchPackage(packageName: String): Boolean {
+    private fun launchPackage(packageName: String, userId: Int): Boolean {
+        if (!isActiveProfile(userId)) {
+            Log.w(TAG, "Ignoring app target for inactive user=$userId")
+            return false
+        }
         return runCatching {
-            val intent = checkNotNull(currentUserContext().packageManager.getLaunchIntentForPackage(packageName))
+            val userHandle = UserHandle.of(userId)
+            val activity = launcherApps.getActivityList(packageName, userHandle).firstOrNull()
+            val intent = if (activity != null) {
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(activity.componentName)
+            } else {
+                checkNotNull(
+                    context.createContextAsUser(userHandle, 0)
+                        .packageManager.getLaunchIntentForPackage(packageName)
+                )
+            }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-            context.startActivityAsUser(intent, momentOptions().toBundle(), userTracker.userHandle)
-        }.onFailure { Log.w(TAG, "Failed to launch package $packageName", it) }.isSuccess
+            context.startActivityAsUser(intent, momentOptions().toBundle(), userHandle)
+        }.onFailure { Log.w(TAG, "Failed to launch package $packageName for user=$userId", it) }.isSuccess
     }
 
     private fun launchShortcut(target: MomentArcTarget.Shortcut): Boolean {
-        if (target.userId != userTracker.userId) {
-            Log.w(TAG, "Ignoring shortcut target for a non-current user")
+        if (!isActiveProfile(target.userId)) {
+            Log.w(TAG, "Ignoring shortcut target for an inactive user=${target.userId}")
             return false
         }
         val options = momentOptions().apply { setApplyMultipleTaskFlagForShortcut(true) }
@@ -334,11 +352,21 @@ constructor(
         val entry = rawEntry.trim()
         if (entry.isBlank()) return null
         if (!entry.startsWith(APP_PREFIX) && !entry.startsWith(SHORTCUT_PREFIX)) {
-            return MomentArcTarget.App(entry)
+            return MomentArcTarget.App(entry, userTracker.userId)
         }
         if (entry.startsWith(APP_PREFIX)) {
-            return Uri.decode(entry.removePrefix(APP_PREFIX)).trim().takeIf(String::isNotBlank)
-                ?.let(MomentArcTarget::App)
+            val parts = entry.split(FIELD_SEPARATOR, limit = 3)
+            return when (parts.size) {
+                3 -> {
+                    val userId = parts[1].toIntOrNull() ?: return null
+                    val packageName = Uri.decode(parts[2]).trim()
+                    if (packageName.isBlank() || !isActiveProfile(userId)) null
+                    else MomentArcTarget.App(packageName, userId)
+                }
+                2 -> Uri.decode(parts[1]).trim().takeIf(String::isNotBlank)
+                    ?.let { MomentArcTarget.App(it, userTracker.userId) }
+                else -> null
+            }
         }
         val parts = entry.split(FIELD_SEPARATOR, limit = 4)
         if (parts.size !in 3..4) return malformedShortcut(entry)
@@ -349,12 +377,21 @@ constructor(
         if (userId == null || packageName.isBlank() || shortcutId.isBlank()) {
             return malformedShortcut(entry)
         }
-        if (userId != userTracker.userId) {
-            Log.w(TAG, "Ignoring MomentArc shortcut target for a non-current user")
+        if (!isActiveProfile(userId)) {
+            Log.w(TAG, "Ignoring MomentArc shortcut target for an inactive user=$userId")
             return null
         }
         return MomentArcTarget.Shortcut(packageName, shortcutId, userId)
     }
+
+    private fun resolveUserId(userId: Int): Int =
+        if (userId == UserHandle.USER_CURRENT) userTracker.userId else userId
+
+    private fun activeProfiles(): List<UserHandle> =
+        userTracker.userProfiles.map { it.userHandle }.ifEmpty { listOf(userTracker.userHandle) }
+
+    private fun isActiveProfile(userId: Int): Boolean =
+        userId == userTracker.userId || userTracker.userProfiles.any { it.id == userId }
 
     private fun malformedShortcut(entry: String): MomentArcTarget? {
         Log.w(TAG, "Ignoring malformed MomentArc shortcut entry: $entry")
