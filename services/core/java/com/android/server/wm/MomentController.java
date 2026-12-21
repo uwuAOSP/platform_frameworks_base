@@ -1661,6 +1661,9 @@ final class MomentController {
             final SurfaceControl.Transaction t = task.getSyncTransaction();
             state.reset(t);
             if (task.mSurfaceControl != null && task.mSurfaceControl.isValid()) {
+                t.setDropInputMode(task.mSurfaceControl, android.gui.DropInputMode.NONE);
+                task.getPendingTransaction().setDropInputMode(
+                        task.mSurfaceControl, android.gui.DropInputMode.NONE);
                 if (!wasClosing && task.isVisibleRequested()) {
                     t.show(task.mSurfaceControl);
                 } else {
@@ -1668,6 +1671,12 @@ final class MomentController {
                 }
             }
             state.destroy(t);
+            final DisplayContent display = task.getDisplayContent();
+            if (display != null) {
+                display.getInputMonitor().setUpdateInputWindowsNeededLw();
+                mService.updateFocusedWindowLocked(
+                        WindowManagerService.UPDATE_FOCUS_NORMAL, true /* updateInputWindows */);
+            }
             scheduleMomentSurfaceUpdateLocked(task);
         }
     }
@@ -1878,6 +1887,15 @@ final class MomentController {
 
     boolean isMomentCompactInputBlocked(Task task) {
         synchronized (mService.mGlobalLock) {
+            if (task == null) {
+                return false;
+            }
+            if (task.getWindowingMode() != WINDOWING_MODE_MOMENT) {
+                if (mStates.containsKey(task.mTaskId)) {
+                    onTaskLeftMomentWindowingMode(task);
+                }
+                return false;
+            }
             final MomentTaskSurfaceState state = getStateLocked(task);
             return state != null && state.isCompactInputBlocked();
         }

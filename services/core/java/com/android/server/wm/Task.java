@@ -2318,15 +2318,16 @@ class Task extends TaskFragment {
             // change is just an intermediate state that should be ignored to avoid flickering.
             return;
         }
+        final int prevWindowingMode = getWindowingMode();
         // Calling Task#onConfigurationChanged() for leaf task since the ops in this method are
         // particularly for root tasks, like preventing bounds changes when inheriting certain
         // windowing mode.
         if (!isRootTask()) {
             onConfigurationChangedInner(newParentConfig);
+            notifyMomentWindowingModeChanged(prevWindowingMode);
             return;
         }
 
-        final int prevWindowingMode = getWindowingMode();
         final boolean prevIsAlwaysOnTop = isAlwaysOnTop();
         final int prevRotation = getWindowConfiguration().getRotation();
         final Rect newBounds = mTmpRect;
@@ -2335,6 +2336,7 @@ class Task extends TaskFragment {
         getBounds(newBounds);
 
         onConfigurationChangedInner(newParentConfig);
+        notifyMomentWindowingModeChanged(prevWindowingMode);
 
         final TaskDisplayArea taskDisplayArea = getDisplayArea();
         if (taskDisplayArea == null) {

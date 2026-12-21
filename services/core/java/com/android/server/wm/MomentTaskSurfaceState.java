@@ -738,7 +738,8 @@ final class MomentTaskSurfaceState {
         if (mTask.mSurfaceControl == null) {
             return;
         }
-        t.setPosition(mTask.mSurfaceControl, 0f, 0f)
+        t.setDropInputMode(mTask.mSurfaceControl, DropInputMode.NONE)
+                .setPosition(mTask.mSurfaceControl, 0f, 0f)
                 .setWindowCrop(mTask.mSurfaceControl, null)
                 .setScale(mTask.mSurfaceControl, 1f, 1f)
                 .setAlpha(mTask.mSurfaceControl, 1f)
