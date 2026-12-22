@@ -89,7 +89,7 @@ genrule {
         ":ComingSoon",
         ":CutiveMono",
         ":DancingScript",
-        ":Roboto",
+        ":GoogleSansFlex",
         ":RobotoFlex",
         ":SourceSansPro",
         ":noto-fonts",
