@@ -430,6 +430,9 @@ public class NotificationContentView extends FrameLayout implements Notification
         mContext.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(
                         Settings.Secure.MOMENT_NOTIFICATION_CLICK_LANDSCAPE_ENABLED), false,
                 mMomentSettingsObserver, UserHandle.USER_ALL);
+        mContext.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(
+                        MOMENT_NOTIFICATION_CLICK_PACKAGES_KEY), false,
+                mMomentSettingsObserver, UserHandle.USER_ALL);
     }
 
     @Override
@@ -1674,6 +1677,9 @@ public class NotificationContentView extends FrameLayout implements Notification
                 && bubbleMetadata != null;
     }
 
+    private static final String MOMENT_NOTIFICATION_CLICK_PACKAGES_KEY =
+            "moment_notification_click_packages";
+
     public static boolean shouldOpenNotificationInMoment(
             Context context, @Nullable StatusBarNotification sbn) {
         if (sbn == null) {
@@ -1699,6 +1705,9 @@ public class NotificationContentView extends FrameLayout implements Notification
                 UserHandle.USER_CURRENT) == 0) {
             return false;
         }
+        if (!isNotificationPackageAllowedInMoment(context, sbn.getPackageName())) {
+            return false;
+        }
         if (notification.contentIntent != null && notification.contentIntent.isActivity()) {
             return true;
         }
@@ -1708,6 +1717,24 @@ public class NotificationContentView extends FrameLayout implements Notification
         final Intent launchIntent = userContext.getPackageManager()
                 .getLaunchIntentForPackage(sbn.getPackageName());
         return launchIntent != null;
+    }
+
+    private static boolean isNotificationPackageAllowedInMoment(
+            Context context, @Nullable String packageName) {
+        final String raw = Settings.Secure.getStringForUser(context.getContentResolver(),
+                MOMENT_NOTIFICATION_CLICK_PACKAGES_KEY, UserHandle.USER_CURRENT);
+        if (raw == null || raw.isBlank()) {
+            return true;
+        }
+        if (packageName == null || packageName.isEmpty()) {
+            return false;
+        }
+        for (String entry : raw.split(":")) {
+            if (packageName.equals(entry.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void applySnoozeAction(View layout) {
