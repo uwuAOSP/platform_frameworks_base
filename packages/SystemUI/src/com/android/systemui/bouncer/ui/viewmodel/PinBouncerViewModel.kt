@@ -115,14 +115,15 @@ constructor(
             ) { pinInput, isAutoConfirmEnabled, hintedPinLength ->
                 computeBackspaceButtonAppearance(
                     pinInput,
-                    isAutoConfirmEnabled && hintedPinLength != null,
+                    !isSimAreaVisible && isAutoConfirmEnabled && hintedPinLength != null,
                 )
             }
             .hydratedStateOf(
                 initialValue =
                     computeBackspaceButtonAppearance(
                         mutablePinInput.value,
-                        interactor.isAutoConfirmEnabled.value &&
+                        !isSimAreaVisible &&
+                            interactor.isAutoConfirmEnabled.value &&
                             interactor.hintedPinLength.value != null,
                     )
             )
@@ -172,7 +173,7 @@ constructor(
                         isAutoConfirmEnabled,
                         hintedPinLength,
                     ->
-                    if (isAutoConfirmEnabled && hintedPinLength != null) {
+                    if (!isSimAreaVisible && isAutoConfirmEnabled && hintedPinLength != null) {
                         ActionButtonAppearance.Hidden
                     } else {
                         ActionButtonAppearance.Shown
