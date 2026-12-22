@@ -1737,6 +1737,33 @@ final class MomentController {
             final ActivityRecord topActivity = task.topRunningActivity();
             if (!state.hasApplied() && task.isVisibleRequested() && topActivity != null
                     && topActivity.isVisibleRequested()) {
+                final DisplayContent display = task.getDisplayContent();
+                if (display != null && display.getDisplayPolicy().isNotificationShadeExpanded()) {
+                    if (!state.isPendingOpenAfterShade()) {
+                        state.setPendingOpenAfterShade(true);
+                        final int taskId = task.mTaskId;
+                        mService.mH.postDelayed(() -> {
+                            synchronized (mService.mGlobalLock) {
+                                final Task pendingTask = mService.mRoot.anyTaskForId(taskId);
+                                final MomentTaskSurfaceState pendingState =
+                                        getStateLocked(pendingTask);
+                                if (pendingTask != null && pendingState != null
+                                        && pendingState.isPendingOpenAfterShade()
+                                        && pendingTask.getWindowingMode() == WINDOWING_MODE_MOMENT) {
+                                    pendingState.setPendingOpenAfterShade(false);
+                                    startMomentOpenAnimationLocked(pendingTask, pendingState,
+                                            pendingTask.getSyncTransaction());
+                                    scheduleMomentSurfaceUpdateLocked(pendingTask);
+                                }
+                            }
+                        }, 700L);
+                    }
+                    if (task.mSurfaceControl != null && task.mSurfaceControl.isValid()) {
+                        t.hide(task.mSurfaceControl);
+                    }
+                    return;
+                }
+                state.setPendingOpenAfterShade(false);
                 startMomentOpenAnimationLocked(task, state, t);
             }
             final boolean showHandle = shouldShowHandleLocked(task, state);
@@ -3181,9 +3208,20 @@ final class MomentController {
             return;
         }
         final int taskId = task.mTaskId;
-        startTransaction.addTransactionCommittedListener(Runnable::run,
-                () -> startMomentOpenAnimator(taskId, state, generation, endBounds, taskScale,
-                        density));
+        final boolean[] started = {false};
+        final Runnable launchOpen = () -> {
+            if (started[0]) {
+                return;
+            }
+            started[0] = true;
+            startMomentOpenAnimator(taskId, state, generation, endBounds, taskScale, density);
+        };
+        try (SurfaceControl.Transaction localStart = mService.mTransactionFactory.get()) {
+            localStart.addTransactionCommittedListener(Runnable::run,
+                    () -> mService.mAnimationHandler.post(launchOpen));
+            localStart.apply();
+        }
+        mService.mAnimationHandler.postDelayed(launchOpen, 120L);
         removeHandleWindowLocked(task);
         Slog.i(TAG, "Prepared open animation for task " + taskId + " bounds=" + endBounds);
     }
@@ -3651,6 +3689,13 @@ final class MomentController {
                 return;
             }
             final MomentTaskSurfaceState state = getOrCreateStateLocked(task);
+            if (!expanded && state.isPendingOpenAfterShade() && !state.hasApplied()
+                    && task.isVisibleRequested()) {
+                state.setPendingOpenAfterShade(false);
+                startMomentOpenAnimationLocked(task, state, task.getSyncTransaction());
+                scheduleMomentSurfaceUpdateLocked(task);
+                return;
+            }
             state.apply(task.getSyncTransaction(), !expanded && shouldShowHandleLocked(task, state));
             if (expanded) {
                 removeHandleWindowLocked(task);

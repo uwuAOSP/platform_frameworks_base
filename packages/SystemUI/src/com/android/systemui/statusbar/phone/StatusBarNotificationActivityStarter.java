@@ -686,6 +686,21 @@ public class StatusBarNotificationActivityStarter implements NotificationActivit
             boolean isActivityIntent,
             int launchWindowingMode) {
         mLogger.logStartNotificationIntent(entry);
+        if (launchWindowingMode == WINDOWING_MODE_MOMENT) {
+            try {
+                // Moment owns its own floating open morph; do not attach a fullscreen
+                // notification row transition that fights the Moment surface animation.
+                if (mNotificationShadeWindowController.getPanelExpanded()) {
+                    mMainThreadHandler.post(mShadeController::collapseShade);
+                }
+                sendPendingIntent(intent, fillInIntent,
+                        createWindowingModeOptions(WINDOWING_MODE_MOMENT), entry,
+                        WINDOWING_MODE_MOMENT);
+            } catch (PendingIntent.CanceledException e) {
+                mLogger.logSendingIntentFailed(e);
+            }
+            return;
+        }
         final int displayId = mContextInteractor.getContext().getDisplayId();
         try {
             ActivityTransitionAnimator.Controller animationController =

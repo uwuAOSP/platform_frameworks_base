@@ -50,6 +50,7 @@ final class MomentTaskSurfaceState {
     private float mScale;
     private boolean mHasUserCenter;
     private boolean mApplied;
+    private boolean mPendingOpenAfterShade;
     private boolean mMomentCompact;
     private volatile boolean mCompactInputBlocked;
     private float mCompactRestoreScale;
@@ -725,6 +726,14 @@ final class MomentTaskSurfaceState {
         return mApplied;
     }
 
+    boolean isPendingOpenAfterShade() {
+        return mPendingOpenAfterShade;
+    }
+
+    void setPendingOpenAfterShade(boolean pending) {
+        mPendingOpenAfterShade = pending;
+    }
+
     boolean ensureForceTranslucent() {
         return mTask.setForceTranslucent(true);
     }
@@ -753,6 +762,7 @@ final class MomentTaskSurfaceState {
         mCompactStashedSide = 0;
         mCompactDragging = false;
         mApplied = false;
+        mPendingOpenAfterShade = false;
     }
 
     void destroy(SurfaceControl.Transaction t) {
