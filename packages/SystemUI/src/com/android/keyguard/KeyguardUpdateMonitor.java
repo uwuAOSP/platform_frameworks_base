@@ -3535,17 +3535,20 @@ public class KeyguardUpdateMonitor implements TrustManager.TrustListener, CoreSt
     /**
      * @param data the weather data (temp, conditions, unit) for weather clock to use
      */
-    public void sendWeatherData(WeatherData data) {
-        mHandler.post(()-> {
-            handleWeatherDataUpdate(data); });
+    public void sendWeatherData(@Nullable WeatherData data) {
+        mHandler.post(() -> handleWeatherDataUpdate(data));
     }
 
-    private void handleWeatherDataUpdate(WeatherData data) {
+    private void handleWeatherDataUpdate(@Nullable WeatherData data) {
         Assert.isMainThread();
         for (int i = 0; i < mCallbacks.size(); i++) {
             KeyguardUpdateMonitorCallback cb = mCallbacks.get(i).get();
             if (cb != null) {
-                cb.onWeatherDataChanged(data);
+                if (data != null) {
+                    cb.onWeatherDataChanged(data);
+                } else {
+                    cb.onWeatherDataCleared();
+                }
             }
         }
     }

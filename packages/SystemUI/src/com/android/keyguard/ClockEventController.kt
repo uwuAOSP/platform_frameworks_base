@@ -397,6 +397,10 @@ constructor(
                 clock?.run { events.onWeatherDataChanged(data) }
             }
 
+            override fun onWeatherDataCleared() {
+                weatherData = null
+            }
+
             override fun onTimeChanged() {
                 refreshTime()
             }

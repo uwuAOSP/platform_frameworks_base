@@ -65,6 +65,8 @@ public class KeyguardUpdateMonitorCallback {
      */
     public void onWeatherDataChanged(WeatherData data) { }
 
+    public void onWeatherDataCleared() { }
+
     /**
      * Called when the carrier PLMN or SPN changes.
      */

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: The uwuAOSP Project
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <dimen name="uwu_smartspace_card_min_height">76dp</dimen>
+    <dimen name="uwu_smartspace_icon_size">18sp</dimen>
+
+    <style name="UwUSmartspaceTitle">
+        <item name="android:fontFamily">variable-title-medium-emphasized</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:lineHeight">24sp</item>
+        <item name="android:textSize">18sp</item>
+    </style>
+
+    <style name="UwUSmartspaceDateWeather" parent="UwUSmartspaceTitle">
+        <item name="android:textSize">16sp</item>
+    </style>
+
+    <style name="UwUSmartspaceSubtitle" parent="UwUSmartspaceTitle">
+        <item name="android:fontFamily">variable-title-medium</item>
+        <item name="android:letterSpacing">0.01</item>
+        <item name="android:lineHeight">18sp</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+</resources>

@@ -5437,6 +5437,10 @@
 -->
     <string name="config_defaultSmartspaceService" translatable="false"></string>
 
+    <!-- Optional trusted system Smartspace service that supplements the default service for
+         SystemUI's lock screen. -->
+    <string name="config_supplementalSmartspaceService" translatable="false"></string>
+
     <!-- The package name for the system's speech recognition service.
          This service must be trusted, as it can be activated without explicit consent of the user.
          Example: "com.android.speech/.RecognitionService"

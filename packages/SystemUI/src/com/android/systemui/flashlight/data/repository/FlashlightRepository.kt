@@ -37,7 +37,6 @@ import com.android.systemui.util.println
 import com.android.systemui.utils.coroutines.flow.conflatedCallbackFlow
 import java.io.PrintWriter
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineDispatcher
@@ -56,6 +55,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -114,8 +115,9 @@ constructor(
 
     private val flashlightInfo = MutableStateFlow<FlashlightInfo>(FlashlightInfo.NotSupported)
 
-    private var canAttemptReconnect = AtomicBoolean(true)
+    private val cameraDiscovery = Mutex()
 
+    @Volatile
     private var _deviceSupportsFlashlight = false
 
     private val defaultEnabledLevelForUser = ConcurrentHashMap<Int, Int>()
@@ -138,8 +140,12 @@ constructor(
 
             flashlightInfo.emit(FlashlightInfo.Supported.Initial)
 
-            // let's see if it can connect to a flashlight in practice
-            connectToCameraLoadFlashlightInfo()
+            // The camera provider may not have enumerated its devices yet during boot.
+            var retryDelay = 1.seconds
+            while (!connectToCameraLoadFlashlightInfo()) {
+                delay(retryDelay)
+                retryDelay = (retryDelay * 2).coerceAtMost(MAX_RECONNECT_DELAY)
+            }
         }
     }
 
@@ -149,40 +155,25 @@ constructor(
      *
      * @return flashlight info loaded
      */
-    private suspend fun connectToCameraLoadFlashlightInfo(): Boolean =
+    private suspend fun connectToCameraLoadFlashlightInfo(): Boolean = cameraDiscovery.withLock {
         when (flashlightInfo.value) {
             is FlashlightInfo.NotSupported -> false
             is FlashlightInfo.Supported.LoadedSuccessfully -> true
             is FlashlightInfo.Supported.Initial,
             FlashlightInfo.Supported.ErrorLoading -> {
-                if (canAttemptReconnect.getAndSet(false)) {
-                    updateReconnect()
-                    var foundCamera: Boolean
-                    try {
-                        foundCamera = loadFlashlightInfo() != null
-                    } catch (exception: Exception) {
-                        foundCamera = false
-                        logger.w("Could not find a camera: ${exception.message}")
-                    }
-                    if (!foundCamera) {
-                        flashlightInfo.emit(FlashlightInfo.Supported.ErrorLoading)
-                    }
-                    foundCamera
-                } else {
-                    logger.d(
-                        "Need to wait for ${RECONNECT_COOLDOWN.inWholeSeconds} seconds from" +
-                            " last attempt before trying to reconnect."
-                    )
+                val foundCamera = try {
+                    loadFlashlightInfo() != null
+                } catch (exception: CameraAccessException) {
+                    logger.w("Could not find a camera: ${exception.message}")
+                    false
+                } catch (exception: IllegalArgumentException) {
+                    // A camera ID can disappear between enumeration and reading its characteristics.
+                    logger.w("Camera changed during flashlight discovery: ${exception.message}")
                     false
                 }
+                if (!foundCamera) flashlightInfo.value = FlashlightInfo.Supported.ErrorLoading
+                foundCamera
             }
-        }
-
-    /** Prevent reconnect attempts until [RECONNECT_COOLDOWN] later. */
-    private fun updateReconnect() {
-        bgScope.launch {
-            delay(RECONNECT_COOLDOWN)
-            canAttemptReconnect.set(true)
         }
     }
 
@@ -192,7 +183,7 @@ constructor(
      * @return the id of a connected camera that has flashlight, or null if none connected.
      * @throws CameraAccessException if the camera device have been disconnected
      */
-    private suspend fun loadFlashlightInfo(): String? =
+    private fun loadFlashlightInfo(): String? =
         cameraManager.cameraIdList.firstOrNull { id ->
             val cc: CameraCharacteristics = cameraManager.getCameraCharacteristics(id)
 
@@ -211,7 +202,7 @@ constructor(
                 if (default != null) {
                     defaultEnabledLevelForUser[currentUserId] = default
                 }
-                flashlightInfo.emit(FlashlightInfo.Supported.LoadedSuccessfully(id, default, max))
+                flashlightInfo.value = FlashlightInfo.Supported.LoadedSuccessfully(id, default, max)
             }
 
             backFlashlightAvailable
@@ -219,8 +210,6 @@ constructor(
 
     /**
      * Should be started if and only if device supports flashlight.
-     *
-     * TODO(B/412982015) try to reconnect on new subscriptions
      */
     private val _state: Flow<FlashlightModel> = conflatedCallbackFlow {
         val callbackFromSystem =
@@ -240,16 +229,23 @@ constructor(
                     if (currentFlashlightInfo is FlashlightInfo.Supported.LoadedSuccessfully)
                         if (camId == currentFlashlightInfo.cameraId) {
                             if (currentFlashlightInfo.hasAdjustableLevels) {
+                                val level = if (enabled) {
+                                    try {
+                                        cameraManager.getTorchStrengthLevel(camId)
+                                    } catch (e: CameraAccessException) {
+                                        logger.w("Could not read the flashlight strength: ${e.message}")
+                                        trySend(FlashlightModel.Unavailable.Temporarily.CameraInUse)
+                                        return
+                                    }
+                                } else {
+                                    defaultEnabledLevelForUser.getOrPut(currentUserId) {
+                                        initialDefaultLevel
+                                    }
+                                }
                                 trySend(
                                     FlashlightModel.Available.Level(
                                         enabled,
-                                        if (enabled) {
-                                            cameraManager.getTorchStrengthLevel(camId)
-                                        } else {
-                                            defaultEnabledLevelForUser.getOrPut(currentUserId) {
-                                                initialDefaultLevel
-                                            }
-                                        },
+                                        level,
                                         currentFlashlightInfo.maxLevel!!, // b/c hasAdjustableLevels
                                     )
                                 )
@@ -301,22 +297,6 @@ constructor(
     }
 
     /**
-     * When flashlight is temporarily unavailable, we wait for it to to become available and then we
-     * call [connectToCameraLoadFlashlightInfo] to switch on to the [_state].
-     */
-    private val reconnectFlow: Flow<FlashlightModel> = conflatedCallbackFlow {
-        val callbackFromSystem =
-            object : TorchCallback() {
-                override fun onTorchModeChanged(camId: String, enabled: Boolean) {
-                    bgScope.launch { connectToCameraLoadFlashlightInfo() }
-                }
-            }
-        trySend(FlashlightModel.Unavailable.Temporarily.NotFound)
-        cameraManager.registerTorchCallback(bgDispatcher.asExecutor(), callbackFromSystem)
-        awaitClose { cameraManager.unregisterTorchCallback(callbackFromSystem) }
-    }
-
-    /**
      * The only place this repo diverges from the [CameraManager.getTorchStrengthLevel] API, when
      * the flashlight is off. This API will show the last enabled level, but that one will show the
      * device default.
@@ -332,7 +312,8 @@ constructor(
                     is FlashlightInfo.Supported.Initial ->
                         flowOf(FlashlightModel.Unavailable.Temporarily.Loading)
 
-                    is FlashlightInfo.Supported.ErrorLoading -> reconnectFlow
+                    is FlashlightInfo.Supported.ErrorLoading ->
+                        flowOf(FlashlightModel.Unavailable.Temporarily.NotFound)
 
                     is FlashlightInfo.Supported.LoadedSuccessfully -> _state
                 }
@@ -455,7 +436,7 @@ constructor(
 
     private companion object {
         private const val BASE_TORCH_LEVEL = 1
-        private val RECONNECT_COOLDOWN = 30.seconds
+        private val MAX_RECONNECT_DELAY = 30.seconds
         private val RECONNECT_TIMEOUT = 2.seconds
     }
 }

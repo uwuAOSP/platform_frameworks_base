@@ -59,6 +59,7 @@ import com.android.systemui.media.nearby.NearbyMediaDevicesManager;
 import com.android.systemui.minmode.MinModeManager;
 import com.android.systemui.minmode.MinModeManagerImpl;
 import org.uwuaosp.systemui.moment.arc.MomentArcModule;
+import org.uwuaosp.systemui.smartspace.UwUSmartspaceModule;
 import com.android.systemui.navigationbar.NavigationBarControllerModule;
 import com.android.systemui.navigationbar.gestural.GestureModule;
 import com.android.systemui.plugins.qs.QSFactory;
@@ -183,6 +184,7 @@ import javax.inject.Provider;
         SysUICoroutinesModule.class,
         SysUIUnfoldStartableModule.class,
         UnfoldTransitionModule.Startables.class,
+        UwUSmartspaceModule.class,
         ToastModule.class,
         TopLevelWindowEffectsModule.class,
         TouchpadTutorialModule.class,

@@ -161,7 +161,7 @@ public final class SmartspaceSession implements AutoCloseable {
         }
         try {
             final CallbackWrapper callbackWrapper = new CallbackWrapper(listenerExecutor,
-                    listener::onTargetsAvailable);
+                    listener::onTargetsAvailable, listener::onSessionInvalidated);
             mRegisteredCallbacks.put(listener, callbackWrapper);
             mInterface.registerSmartspaceUpdates(mSessionId, callbackWrapper);
             mInterface.requestSmartspaceUpdate(mSessionId);
@@ -256,23 +256,33 @@ public final class SmartspaceSession implements AutoCloseable {
          * @param targets Ranked list of smartspace targets.
          */
         void onTargetsAvailable(@NonNull List<SmartspaceTarget> targets);
+
+        /** @hide Called when the system removes a merged session. */
+        default void onSessionInvalidated() {}
     }
 
     static class CallbackWrapper extends Stub {
 
         private final Consumer<List<SmartspaceTarget>> mCallback;
         private final Executor mExecutor;
+        private final Runnable mOnInvalidated;
 
         CallbackWrapper(@NonNull Executor callbackExecutor,
-                @NonNull Consumer<List<SmartspaceTarget>> callback) {
+                @NonNull Consumer<List<SmartspaceTarget>> callback,
+                @NonNull Runnable onInvalidated) {
             mCallback = callback;
             mExecutor = callbackExecutor;
+            mOnInvalidated = onInvalidated;
         }
 
         @Override
         public void onResult(ParceledListSlice result) {
             final long identity = Binder.clearCallingIdentity();
             try {
+                if (result == null) {
+                    mExecutor.execute(mOnInvalidated);
+                    return;
+                }
                 if (DEBUG) {
                     Log.d(TAG, "CallbackWrapper.onResult result=" + result.getList());
                 }

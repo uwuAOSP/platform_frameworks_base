@@ -26,6 +26,7 @@ import android.app.smartspace.SmartspaceTarget
 import android.app.smartspace.SmartspaceTargetEvent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.UserInfo
 import android.database.ContentObserver
 import android.graphics.Rect
 import android.net.Uri
@@ -68,6 +69,7 @@ import com.android.systemui.smartspace.dagger.SmartspaceModule.Companion.DATE_SM
 import com.android.systemui.smartspace.dagger.SmartspaceModule.Companion.WEATHER_SMARTSPACE_DATA_PLUGIN
 import com.android.systemui.smartspace.ui.binder.SmartspaceViewBinder
 import com.android.systemui.smartspace.ui.viewmodel.SmartspaceViewModel
+import com.android.systemui.statusbar.StatusBarState
 import com.android.systemui.statusbar.phone.KeyguardBypassController
 import com.android.systemui.statusbar.policy.ConfigurationController
 import com.android.systemui.statusbar.policy.DeviceProvisionedController
@@ -76,8 +78,8 @@ import com.android.systemui.util.concurrency.Execution
 import com.android.systemui.util.printCollection
 import com.android.systemui.util.settings.SecureSettings
 import com.android.systemui.util.time.SystemClock
+import org.uwuaosp.systemui.smartspace.UwUSmartspaceView
 import java.io.PrintWriter
-import java.time.Instant
 import java.util.Deque
 import java.util.LinkedList
 import java.util.Optional
@@ -121,15 +123,19 @@ constructor(
         private const val MAX_RECENT_SMARTSPACE_DATA_FOR_DUMP = 5
     }
 
-    private var userSmartspaceManager: SmartspaceManager? = null
     private var session: SmartspaceSession? = null
+    private var sessionUserId: Int? = null
+    private var sessionListener: SmartspaceSession.OnTargetsAvailableListener? = null
+    private var currentTargets: List<SmartspaceTarget> = emptyList()
+    private var clockWeatherTarget: SmartspaceTarget? = null
+    private var surfaceShown = false
     private val datePlugin: BcSmartspaceDataPlugin? = optionalDatePlugin.orElse(null)
     private val weatherPlugin: BcSmartspaceDataPlugin? = optionalWeatherPlugin.orElse(null)
     private val plugin: BcSmartspaceDataPlugin? = optionalPlugin.orElse(null)
     private val configPlugin: BcSmartspaceConfigPlugin? = optionalConfigPlugin.orElse(null)
 
     // This stores recently received Smartspace pushes to be included in dumpsys.
-    private val recentSmartspaceData: Deque<List<SmartspaceTarget>> = LinkedList()
+    private val recentSmartspaceData: Deque<List<String>> = LinkedList()
 
     // Smartspace can be used on multiple displays, such as when the user casts their screen
     @VisibleForTesting var smartspaceViews = mutableSetOf<SmartspaceView>()
@@ -165,6 +171,7 @@ constructor(
                 smartspaceViews.add(v as SmartspaceView)
 
                 connectSession()
+                (v as? UwUSmartspaceView)?.setSurfaceActive(surfaceShown)
 
                 updateBackgroundColorFromWallpaper()
                 updateTextColorFromWallpaper()
@@ -199,59 +206,73 @@ constructor(
             }
         }
 
-    private val sessionListener =
-        SmartspaceSession.OnTargetsAvailableListener { targets ->
-            execution.assertIsMainThread()
+    private fun publishTargets(targets: List<SmartspaceTarget>) {
+        execution.assertIsMainThread()
 
-            // The weather data plugin takes unfiltered targets and performs the filtering
-            // internally.
-            weatherPlugin?.onTargetsAvailable(targets)
-
-            val now = Instant.ofEpochMilli(systemClock.currentTimeMillis())
-            val weatherTarget =
-                targets.find { t ->
-                    t.featureType == SmartspaceTarget.FEATURE_WEATHER &&
-                        now.isAfter(Instant.ofEpochMilli(t.creationTimeMillis)) &&
-                        now.isBefore(Instant.ofEpochMilli(t.expiryTimeMillis))
-                }
-            if (weatherTarget != null) {
-                val clickIntent = weatherTarget.headerAction?.intent
-                val weatherData =
-                    weatherTarget.baseAction?.extras?.let { extras ->
-                        WeatherData.fromBundle(extras) { _ ->
-                            if (!falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)) {
-                                activityStarter.startActivity(
-                                    clickIntent,
-                                    true, /* dismissShade */
-                                    null,
-                                    false,
-                                )
-                            }
-                        }
-                    }
-
-                if (weatherData != null) {
-                    keyguardUpdateMonitor.sendWeatherData(weatherData)
-                }
+        val now = systemClock.currentTimeMillis()
+        val weatherTargets = if (isWeatherEnabled) {
+            targets.filter {
+                it.featureType == SmartspaceTarget.FEATURE_WEATHER && isTargetAllowed(it) &&
+                    it.creationTimeMillis <= now &&
+                    (it.expiryTimeMillis <= 0 || it.expiryTimeMillis > now)
             }
+        } else emptyList()
+        weatherPlugin?.onTargetsAvailable(weatherTargets)
 
-            val filteredTargets = targets.filter(::filterSmartspaceTarget)
+        updateClockWeather(weatherTargets.firstOrNull())
 
-            synchronized(recentSmartspaceData) {
-                recentSmartspaceData.offerLast(filteredTargets)
-                if (recentSmartspaceData.size > MAX_RECENT_SMARTSPACE_DATA_FOR_DUMP) {
-                    recentSmartspaceData.pollFirst()
-                }
+        val filteredTargets = targets.filter(::filterSmartspaceTarget)
+        synchronized(recentSmartspaceData) {
+            recentSmartspaceData.offerLast(filteredTargets.map {
+                "${it.smartspaceTargetId} (${it.componentName.flattenToShortString()}, " +
+                    "user=${it.userHandle.identifier}, feature=${it.featureType})"
+            })
+            if (recentSmartspaceData.size > MAX_RECENT_SMARTSPACE_DATA_FOR_DUMP) {
+                recentSmartspaceData.pollFirst()
             }
-
-            plugin?.onTargetsAvailable(filteredTargets)
         }
+        plugin?.onTargetsAvailable(filteredTargets)
+    }
+
+    private fun updateClockWeather(target: SmartspaceTarget?) {
+        if (target === clockWeatherTarget) return
+        val data = target?.baseAction?.extras?.let { extras ->
+            WeatherData.fromBundle(extras) {
+                val clickIntent = target.headerAction?.intent
+                if (clickIntent != null && target === clockWeatherTarget &&
+                    sessionUserId == userTracker.userId && isWeatherEnabled &&
+                    !falsingManager.isFalseTap(FalsingManager.LOW_PENALTY)
+                ) {
+                    activityStarter.startActivity(clickIntent, true, null, false)
+                }
+            }
+        }
+        if (data != null || clockWeatherTarget != null) keyguardUpdateMonitor.sendWeatherData(data)
+        clockWeatherTarget = if (data != null) target else null
+    }
 
     private val userTrackerCallback =
         object : UserTracker.Callback {
+            override fun onUserChanging(newUser: Int, userContext: Context) {
+                storedMediaTarget = null
+                updateMediaTarget()
+                currentTargets = emptyList()
+                updateClockWeather(null)
+                weatherPlugin?.onTargetsAvailable(emptyList())
+                plugin?.onTargetsAvailable(emptyList())
+                synchronized(recentSmartspaceData) { recentSmartspaceData.clear() }
+            }
+
             override fun onUserChanged(newUser: Int, userContext: Context) {
                 execution.assertIsMainThread()
-                reloadSmartspace()
+                closeSession()
+                storedMediaTarget = null
+                updateMediaTarget()
+                connectSession()
+            }
+
+            override fun onProfilesChanged(profiles: List<UserInfo>) {
+                if (sessionUserId == userTracker.userId) reloadSmartspace()
             }
         }
 
@@ -284,6 +305,11 @@ constructor(
             override fun onDozingChanged(isDozing: Boolean) {
                 execution.assertIsMainThread()
                 smartspaceViews.forEach { it.setDozing(isDozing) }
+                updateSurfaceVisibility()
+            }
+
+            override fun onStateChanged(newState: Int) {
+                updateSurfaceVisibility()
             }
         }
 
@@ -438,7 +464,11 @@ constructor(
                                     ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
                                 )
                                 .toBundle()
-                        pi.send(options)
+                        try {
+                            pi.send(options)
+                        } catch (e: PendingIntent.CanceledException) {
+                            Log.d(TAG, "Smartspace action was canceled", e)
+                        }
                     } else {
                         activityStarter.postStartActivityDismissingKeyguard(pi)
                     }
@@ -463,11 +493,6 @@ constructor(
     }
 
     private fun connectSession() {
-        if (userSmartspaceManager == null) {
-            userSmartspaceManager =
-                userTracker.userContext.getSystemService(SmartspaceManager::class.java)
-        }
-        if (userSmartspaceManager == null) return
         if (datePlugin == null && weatherPlugin == null && plugin == null) return
         if (session != null || (smartspaceViews.isEmpty() && dataListeners.isEmpty())) {
             return
@@ -482,10 +507,12 @@ constructor(
             return
         }
 
+        val userContext = userTracker.userContext
+        val manager = userContext.getSystemService(SmartspaceManager::class.java) ?: return
         val newSession =
-            userSmartspaceManager?.createSmartspaceSession(
+            manager.createSmartspaceSession(
                 SmartspaceConfig.Builder(
-                        userTracker.userContext,
+                        userContext,
                         BcSmartspaceDataPlugin.UI_SURFACE_LOCK_SCREEN_AOD,
                     )
                     .build()
@@ -494,10 +521,23 @@ constructor(
             TAG,
             "Starting smartspace session for " + BcSmartspaceDataPlugin.UI_SURFACE_LOCK_SCREEN_AOD,
         )
-        newSession?.addOnTargetsAvailableListener(uiExecutor, sessionListener)
-        this.session = newSession
+        session = newSession
+        sessionUserId = userContext.userId
+        val listener = object : SmartspaceSession.OnTargetsAvailableListener {
+            override fun onTargetsAvailable(targets: List<SmartspaceTarget>) {
+                if (session !== newSession || sessionUserId != userTracker.userId) return
+                currentTargets = targets
+                publishTargets(targets)
+            }
 
-        deviceProvisionedController.removeCallback(deviceProvisionedListener)
+            override fun onSessionInvalidated() {
+                if (session !== newSession || sessionUserId != userTracker.userId) return
+                closeSession()
+                connectSession()
+            }
+        }
+        sessionListener = listener
+
         userTracker.addCallback(userTrackerCallback, uiExecutor)
         secureSettings.registerContentObserverForUserAsync(
             secureSettings.getUriFor(LOCK_SCREEN_ALLOW_PRIVATE_NOTIFICATIONS),
@@ -507,6 +547,12 @@ constructor(
         )
         secureSettings.registerContentObserverForUserAsync(
             secureSettings.getUriFor(LOCK_SCREEN_SHOW_NOTIFICATIONS),
+            true,
+            settingsObserver,
+            UserHandle.USER_ALL,
+        )
+        secureSettings.registerContentObserverForUserAsync(
+            secureSettings.getUriFor(LOCK_SCREEN_WEATHER_ENABLED),
             true,
             settingsObserver,
             UserHandle.USER_ALL,
@@ -522,12 +568,26 @@ constructor(
 
         updateBypassEnabled()
         reloadSmartspace()
+        newSession.addOnTargetsAvailableListener(uiExecutor, listener)
+        updateSurfaceVisibility()
+    }
+
+    private fun updateSurfaceVisibility() {
+        val activeSession = session ?: return
+        val shown = statusBarStateController.state == StatusBarState.KEYGUARD &&
+            !statusBarStateController.isDozing
+        if (surfaceShown == shown) return
+        if (!shown) smartspaceViews.forEach { (it as? UwUSmartspaceView)?.setSurfaceActive(false) }
+        surfaceShown = shown
+        val eventType = if (shown) SmartspaceTargetEvent.EVENT_UI_SURFACE_SHOWN
+            else SmartspaceTargetEvent.EVENT_UI_SURFACE_HIDDEN
+        activeSession.notifySmartspaceEvent(SmartspaceTargetEvent.Builder(eventType).build())
+        if (shown) smartspaceViews.forEach { (it as? UwUSmartspaceView)?.setSurfaceActive(true) }
     }
 
     /** Pushes a given SmartspaceTargetEvent to the SmartspaceSession. */
     private fun notifySmartspaceEvent(targetEvent: SmartspaceTargetEvent) {
-        Log.d(TAG, "notifySmartspaceEvent: $targetEvent")
-        session?.notifySmartspaceEvent(targetEvent)
+        if (sessionUserId == userTracker.userId) session?.notifySmartspaceEvent(targetEvent)
     }
 
     /** Requests the smartspace session for an update. */
@@ -536,44 +596,50 @@ constructor(
     }
 
     fun setMediaTarget(target: SmartspaceTarget?) {
-        mediaTarget = target
-        smartspaceViews.forEach { it.setMediaTarget(target) }
+        val filteredTarget = target?.takeIf { isTargetAllowed(it) }
+        mediaTarget = filteredTarget
+        smartspaceViews.forEach { it.setMediaTarget(filteredTarget) }
     }
 
     /** Disconnects the smartspace view from the smartspace service and cleans up any resources. */
     fun disconnect() {
         if (!smartspaceViews.isEmpty() || !dataListeners.isEmpty()) return
         if (suppressDisconnects) return
+        closeSession()
+    }
 
+    private fun closeSession() {
         execution.assertIsMainThread()
-
-        if (session == null) {
-            return
+        val oldSession = session ?: return
+        smartspaceViews.forEach { (it as? UwUSmartspaceView)?.setSurfaceActive(false) }
+        session = null
+        sessionUserId = null
+        currentTargets = emptyList()
+        updateClockWeather(null)
+        synchronized(recentSmartspaceData) { recentSmartspaceData.clear() }
+        if (surfaceShown) {
+            surfaceShown = false
+            oldSession.notifySmartspaceEvent(
+                SmartspaceTargetEvent.Builder(SmartspaceTargetEvent.EVENT_UI_SURFACE_HIDDEN).build()
+            )
         }
-
-        session?.let {
-            it.removeOnTargetsAvailableListener(sessionListener)
-            it.close()
-        }
+        sessionListener?.let { oldSession.removeOnTargetsAvailableListener(it) }
+        sessionListener = null
+        oldSession.close()
         userTracker.removeCallback(userTrackerCallback)
         secureSettings.unregisterContentObserverAsync(settingsObserver)
         sysuiColorExtractor.removeOnColorsChangedListener(onColorsChangedListener)
         configurationController.removeCallback(configChangeListener)
         statusBarStateController.removeCallback(statusBarStateListener)
         bypassController.unregisterOnBypassStateChangedListener(bypassStateChangedListener)
-        session = null
 
         datePlugin?.setEventDispatcher(null)
 
         weatherPlugin?.setEventDispatcher(null)
-        if (!SceneContainerFlag.isEnabled) {
-            weatherPlugin?.onTargetsAvailable(emptyList())
-        }
+        weatherPlugin?.onTargetsAvailable(emptyList())
 
         plugin?.setEventDispatcher(null)
-        if (!SceneContainerFlag.isEnabled) {
-            plugin?.onTargetsAvailable(emptyList())
-        }
+        plugin?.onTargetsAvailable(emptyList())
 
         Log.d(TAG, "Ended smartspace session for lockscreen")
     }
@@ -611,24 +677,21 @@ constructor(
     }
 
     private fun filterSmartspaceTarget(t: SmartspaceTarget): Boolean {
-        if (t.featureType == SmartspaceTarget.FEATURE_WEATHER) {
-            return false
-        }
-        if (!showNotifications) {
-            return t.featureType == SmartspaceTarget.FEATURE_WEATHER
-        }
+        return t.featureType != SmartspaceTarget.FEATURE_WEATHER &&
+            (showNotifications || t.featureType == SmartspaceTarget.FEATURE_FLASHLIGHT) &&
+            isTargetAllowed(t)
+    }
+
+    private fun isTargetAllowed(t: SmartspaceTarget): Boolean {
         return when (t.userHandle) {
             userTracker.userHandle -> {
                 !t.isSensitive || showSensitiveContentForCurrentUser
             }
 
             managedUserHandle -> {
-                // Really, this should be "if this managed profile is associated with the current
-                // active user", but we don't have a good way to check that, so instead we cheat:
-                // Only the primary user can have an associated managed profile, so only show
-                // content for the managed profile if the primary user is active
-                userTracker.userHandle.identifier == UserHandle.USER_SYSTEM &&
-                    (!t.isSensitive || showSensitiveContentForManagedUser)
+                userTracker.userProfiles.any {
+                    it.userHandle == t.userHandle && it.isEnabled && !it.isQuietModeEnabled
+                } && (!t.isSensitive || showSensitiveContentForManagedUser)
             }
 
             else -> {
@@ -694,6 +757,7 @@ constructor(
                 ) == 1
         }
 
+        if (currentTargets.isNotEmpty()) publishTargets(currentTargets)
         session?.requestSmartspaceUpdate()
     }
 

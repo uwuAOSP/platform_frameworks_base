@@ -1901,4 +1901,5 @@
     <string name="moment_arc_apps_load_failed">无法加载应用，点按重试</string>
     <string name="moment_arc_no_apps">没有可用的应用</string>
     <string name="moment_arc_close_all_apps">关闭全部应用</string>
+    <string name="uwu_smartspace_page_description">第 %1$d 页，共 %2$d 页</string>
 </resources>

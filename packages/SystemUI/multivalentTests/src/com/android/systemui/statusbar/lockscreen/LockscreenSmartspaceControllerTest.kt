@@ -182,6 +182,7 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
 
     private val fakePrivateLockscreenSettingUri = Uri.Builder().appendPath("test").build()
     private val fakeNotifOnLockscreenSettingUri = Uri.Builder().appendPath("notif").build()
+    private val fakeWeatherSettingUri = Uri.Builder().appendPath("weather").build()
 
     private val userHandlePrimary: UserHandle = UserHandle(0)
     private val userHandleManaged: UserHandle = UserHandle(2)
@@ -207,6 +208,10 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
             .thenReturn(fakePrivateLockscreenSettingUri)
         `when`(secureSettings.getUriFor(NOTIF_ON_LOCKSCREEN_SETTING))
             .thenReturn(fakeNotifOnLockscreenSettingUri)
+        `when`(secureSettings.getUriFor(Settings.Secure.LOCK_SCREEN_WEATHER_ENABLED))
+            .thenReturn(fakeWeatherSettingUri)
+        `when`(secureSettings.getIntForUser(eq(Settings.Secure.LOCK_SCREEN_WEATHER_ENABLED), eq(1), anyInt()))
+            .thenReturn(1)
         `when`(smartspaceManager.createSmartspaceSession(any())).thenReturn(smartspaceSession)
         `when`(datePlugin.getView(any()))
             .thenReturn(createDateSmartspaceView(), createDateSmartspaceView())
@@ -338,7 +343,7 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
 
     @Test
     @EnableFlags(Flags.FLAG_SCENE_CONTAINER)
-    fun testDisconnect_doesNotEmitEmptyListAndRemovesNotifier() {
+    fun testDisconnect_clearsCachedTargetsAndRemovesNotifier() {
         // GIVEN a registered listener on an active session
         connectSession()
         clearInvocations(plugin)
@@ -349,10 +354,10 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
         controller.stateChangeListener.onViewDetachedFromWindow(smartspaceView as View)
         controller.disconnect()
 
-        // THEN the listener receives an empty list of targets and unregisters the notifier
-        verify(plugin, never()).onTargetsAvailable(emptyList())
+        // THEN reconnecting listeners cannot receive cached targets from the closed session
+        verify(plugin).onTargetsAvailable(emptyList())
         verify(plugin).setEventDispatcher(null)
-        verify(weatherPlugin, never()).onTargetsAvailable(emptyList())
+        verify(weatherPlugin).onTargetsAvailable(emptyList())
         verify(weatherPlugin).setEventDispatcher(null)
         verify(datePlugin).setEventDispatcher(null)
     }
@@ -549,8 +554,7 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
 
         // THEN all non-sensitive content is still shown
         verify(plugin).onTargetsAvailable(eq(listOf(targets[0], targets[1], targets[2])))
-        // No filtering is applied for the weather plugin
-        verify(weatherPlugin).onTargetsAvailable(eq(targets))
+        verify(weatherPlugin).onTargetsAvailable(eq(listOf(targets[3])))
         // No targets needed for the date plugin
         verify(datePlugin, never()).onTargetsAvailable(any())
     }
@@ -635,7 +639,7 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
         verify(keyguardUpdateMonitor)
             .sendWeatherData(
                 argThat { w ->
-                    w.description == "Snow Showers" &&
+                    w?.description == "Snow Showers" &&
                         w.state == WeatherData.WeatherStateIcon.SNOW_SHOWERS_SNOW &&
                         w.temperature == -1 &&
                         !w.useCelsius
@@ -693,7 +697,7 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
         verify(keyguardUpdateMonitor)
             .sendWeatherData(
                 argThat { w ->
-                    w.description == "Sunny" &&
+                    w?.description == "Sunny" &&
                         w.state == WeatherData.WeatherStateIcon.SUNNY &&
                         w.temperature == 72 &&
                         !w.useCelsius
@@ -727,7 +731,7 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
         verify(keyguardUpdateMonitor)
             .sendWeatherData(
                 argThat { w ->
-                    w.description == "Flurries" &&
+                    w?.description == "Flurries" &&
                         w.state == WeatherData.WeatherStateIcon.FLURRIES &&
                         w.temperature == 0 &&
                         w.useCelsius
@@ -763,10 +767,21 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
         setShowNotifications(userHandleSecondary, true)
         connectSession()
 
-        // WHEN the secondary user becomes the active user
-        // Note: it doesn't switch to the SmartspaceManager for userContextSecondary
+        val secondaryManager = mock<SmartspaceManager>()
+        val secondarySession = mock<SmartspaceSession>()
+        `when`(userContextSecondary.getSystemService(SmartspaceManager::class.java))
+            .thenReturn(secondaryManager)
+        `when`(secondaryManager.createSmartspaceSession(any())).thenReturn(secondarySession)
+        `when`(userTracker.userProfiles).thenReturn(
+            listOf(mockUserInfo(userHandleSecondary, isManagedProfile = false))
+        )
         setActiveUser(userHandleSecondary, userContextSecondary)
         userListener.onUserChanged(userHandleSecondary.identifier, context)
+        verify(smartspaceSession).close()
+        verify(secondarySession)
+            .addOnTargetsAvailableListener(any(), capture(sessionListenerCaptor))
+        val secondaryListener = sessionListenerCaptor.value
+        clearInvocations(plugin)
 
         // WHEN we receive a new list of targets
         val targets =
@@ -779,7 +794,9 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
                 makeTarget(5, userHandleManaged),
                 makeTarget(6, userHandlePrimary),
             )
-        sessionListener.onTargetsAvailable(targets)
+        sessionListener.onTargetsAvailable(listOf(targets[0]))
+        verify(plugin, never()).onTargetsAvailable(any())
+        secondaryListener.onTargetsAvailable(targets)
 
         // THEN only non-sensitive content from the secondary user is shown
         verify(plugin).onTargetsAvailable(listOf(targets[1], targets[4]))
@@ -979,12 +996,14 @@ class LockscreenSmartspaceControllerTest : SysuiTestCase() {
         `when`(userTracker.userId).thenReturn(userHandle.identifier)
         `when`(userTracker.userHandle).thenReturn(userHandle)
         `when`(userTracker.userContext).thenReturn(userContext)
+        `when`(userContext.userId).thenReturn(userHandle.identifier)
     }
 
     private fun mockUserInfo(userHandle: UserHandle, isManagedProfile: Boolean): UserInfo {
         val userInfo = mock(UserInfo::class.java)
         `when`(userInfo.userHandle).thenReturn(userHandle)
         `when`(userInfo.isManagedProfile).thenReturn(isManagedProfile)
+        `when`(userInfo.isEnabled).thenReturn(true)
         return userInfo
     }
 

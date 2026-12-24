@@ -78,6 +78,17 @@ public class SmartspaceManagerService extends
     }
 
     @Override
+    public void onUserUnlocked(@NonNull TargetUser user) {
+        synchronized (mLock) {
+            final SmartspacePerUserService service =
+                    peekServiceForUserLocked(user.getUserIdentifier());
+            if (service != null) {
+                service.bindMergedSessionsLocked();
+            }
+        }
+    }
+
+    @Override
     protected void enforceCallingPermissionForManagement() {
         getContext().enforceCallingPermission(MANAGE_SMARTSPACE, TAG);
     }
@@ -103,13 +114,24 @@ public class SmartspaceManagerService extends
         return MAX_TEMP_SERVICE_DURATION_MS;
     }
 
+    boolean isTemporaryService(int userId) {
+        return mServiceNameResolver.isTemporary(userId);
+    }
+
+    @Override
+    protected void onServiceRemoved(@NonNull SmartspacePerUserService service, int userId) {
+        service.invalidateLockscreenSessionsLocked();
+    }
+
     private class SmartspaceManagerStub extends ISmartspaceManager.Stub {
 
         @Override
         public void createSmartspaceSession(@NonNull SmartspaceConfig smartspaceConfig,
                 @NonNull SmartspaceSessionId sessionId, @NonNull IBinder token) {
+            final int callingUid = Binder.getCallingUid();
             runForUserLocked("createSmartspaceSession", sessionId, (service) ->
-                    service.onCreateSmartspaceSessionLocked(smartspaceConfig, sessionId, token));
+                    service.onCreateSmartspaceSessionLocked(
+                            smartspaceConfig, sessionId, token, callingUid));
         }
 
         @Override

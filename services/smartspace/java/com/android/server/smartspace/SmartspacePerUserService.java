@@ -16,6 +16,8 @@
 
 package com.android.server.smartspace;
 
+import static android.Manifest.permission.MANAGE_SMARTSPACE;
+
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.AppGlobals;
@@ -30,6 +32,7 @@ import android.content.pm.ServiceInfo;
 import android.os.IBinder;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.os.UserHandle;
 import android.service.smartspace.ISmartspaceService;
 import android.service.smartspace.SmartspaceService;
 import android.util.ArrayMap;
@@ -47,6 +50,7 @@ public class SmartspacePerUserService extends
         implements RemoteSmartspaceService.RemoteSmartspaceServiceCallbacks {
 
     private static final String TAG = SmartspacePerUserService.class.getSimpleName();
+    private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     @GuardedBy("mLock")
     private final ArrayMap<SmartspaceSessionId, SmartspaceSessionInfo> mSessionInfos =
             new ArrayMap<>();
@@ -103,24 +107,71 @@ public class SmartspacePerUserService extends
      */
     @GuardedBy("mLock")
     public void onCreateSmartspaceSessionLocked(@NonNull SmartspaceConfig smartspaceConfig,
-            @NonNull SmartspaceSessionId sessionId, @NonNull IBinder token) {
-        final boolean serviceExists = resolveService(sessionId,
-                s -> s.onCreateSmartspaceSession(smartspaceConfig, sessionId));
+            @NonNull SmartspaceSessionId sessionId, @NonNull IBinder token, int callingUid) {
+        if (mSessionInfos.containsKey(sessionId)) return;
 
-        if (serviceExists && !mSessionInfos.containsKey(sessionId)) {
-            final SmartspaceSessionInfo sessionInfo = new SmartspaceSessionInfo(
-                    sessionId, smartspaceConfig, token, () -> {
-                synchronized (mLock) {
-                    onDestroyLocked(sessionId);
-                }
-            });
-            if (sessionInfo.linkToDeath()) {
-                mSessionInfos.put(sessionId, sessionInfo);
-            } else {
-                // destroy the session if calling process is already dead
-                onDestroyLocked(sessionId);
-            }
+        final MergedSmartspaceSession mergedSession =
+                createMergedSessionLocked(smartspaceConfig, sessionId, callingUid);
+        if (mergedSession == null && !createRemoteSessionLocked(smartspaceConfig, sessionId)) {
+            return;
         }
+
+        final SmartspaceSessionInfo sessionInfo = new SmartspaceSessionInfo(
+                sessionId, smartspaceConfig, token, () -> {
+                    synchronized (mLock) {
+                        onDestroyLocked(sessionId);
+                    }
+                }, mergedSession);
+        if (!sessionInfo.linkToDeath()) {
+            if (mergedSession == null) {
+                resolveService(sessionId, s -> s.onDestroySmartspaceSession(sessionId));
+            }
+            return;
+        }
+        mSessionInfos.put(sessionId, sessionInfo);
+        if (mergedSession != null) {
+            mergedSession.bindLocked();
+        }
+    }
+
+    @GuardedBy("mLock")
+    private boolean createRemoteSessionLocked(SmartspaceConfig config, SmartspaceSessionId id) {
+        return resolveService(id, s -> s.onCreateSmartspaceSession(config, id));
+    }
+
+    @GuardedBy("mLock")
+    @Nullable
+    private MergedSmartspaceSession createMergedSessionLocked(SmartspaceConfig config,
+            SmartspaceSessionId sessionId, int callingUid) {
+        if (!"lockscreen".equals(config.getUiSurface())
+                || !SYSTEM_UI_PACKAGE.equals(config.getPackageName())
+                || mMaster.isTemporaryService(mUserId)) {
+            return null;
+        }
+        final String supplementalName = getContext().getString(
+                com.android.internal.R.string.config_supplementalSmartspaceService);
+        final String defaultName = getComponentNameLocked();
+        final ComponentName supplemental = ComponentName.unflattenFromString(supplementalName);
+        final ComponentName primary = defaultName == null
+                ? null : ComponentName.unflattenFromString(defaultName);
+        if (primary == null || supplemental == null || supplemental.equals(primary)) {
+            return null;
+        }
+        try {
+            final int systemUiUid = getContext().getPackageManager().getPackageUidAsUser(
+                    SYSTEM_UI_PACKAGE, UserHandle.getUserId(callingUid));
+            if (callingUid != systemUiUid) return null;
+
+            final ServiceInfo info = newServiceInfoLocked(supplemental);
+            if (info == null || !info.applicationInfo.isSystemApp() || !info.exported
+                    || !MANAGE_SMARTSPACE.equals(info.permission)) {
+                return null;
+            }
+        } catch (NameNotFoundException e) {
+            return null;
+        }
+        return new MergedSmartspaceSession(getContext(), mLock, config, sessionId,
+                primary, supplemental);
     }
 
     /**
@@ -131,6 +182,10 @@ public class SmartspacePerUserService extends
             @NonNull SmartspaceTargetEvent event) {
         final SmartspaceSessionInfo sessionInfo = mSessionInfos.get(sessionId);
         if (sessionInfo == null) return;
+        if (sessionInfo.mMergedSession != null) {
+            sessionInfo.mMergedSession.notifyEventLocked(event);
+            return;
+        }
         resolveService(sessionId, s -> s.notifySmartspaceEvent(sessionId, event));
     }
 
@@ -141,6 +196,10 @@ public class SmartspacePerUserService extends
     public void requestSmartspaceUpdateLocked(@NonNull SmartspaceSessionId sessionId) {
         final SmartspaceSessionInfo sessionInfo = mSessionInfos.get(sessionId);
         if (sessionInfo == null) return;
+        if (sessionInfo.mMergedSession != null) {
+            sessionInfo.mMergedSession.requestUpdateLocked();
+            return;
+        }
         resolveService(sessionId,
                 s -> s.requestSmartspaceUpdate(sessionId));
     }
@@ -153,6 +212,10 @@ public class SmartspacePerUserService extends
             @NonNull ISmartspaceCallback callback) {
         final SmartspaceSessionInfo sessionInfo = mSessionInfos.get(sessionId);
         if (sessionInfo == null) return;
+        if (sessionInfo.mMergedSession != null) {
+            sessionInfo.mMergedSession.addCallbackLocked(callback);
+            return;
+        }
         final boolean serviceExists = resolveService(sessionId,
                 s -> s.registerSmartspaceUpdates(sessionId, callback));
         if (serviceExists) {
@@ -168,6 +231,10 @@ public class SmartspacePerUserService extends
             @NonNull ISmartspaceCallback callback) {
         final SmartspaceSessionInfo sessionInfo = mSessionInfos.get(sessionId);
         if (sessionInfo == null) return;
+        if (sessionInfo.mMergedSession != null) {
+            sessionInfo.mMergedSession.removeCallbackLocked(callback);
+            return;
+        }
         final boolean serviceExists = resolveService(sessionId,
                 s -> s.unregisterSmartspaceUpdates(sessionId, callback));
         if (serviceExists) {
@@ -185,8 +252,32 @@ public class SmartspacePerUserService extends
         }
         final SmartspaceSessionInfo sessionInfo = mSessionInfos.remove(sessionId);
         if (sessionInfo == null) return;
-        resolveService(sessionId, s -> s.onDestroySmartspaceSession(sessionId));
+        if (sessionInfo.mMergedSession == null) {
+            resolveService(sessionId, s -> s.onDestroySmartspaceSession(sessionId));
+        }
         sessionInfo.destroy();
+    }
+
+    @GuardedBy("mLock")
+    void bindMergedSessionsLocked() {
+        // A provider that is not Direct Boot aware cannot bind before the first unlock.
+        for (int i = 0; i < mSessionInfos.size(); i++) {
+            final MergedSmartspaceSession mergedSession = mSessionInfos.valueAt(i).mMergedSession;
+            if (mergedSession != null) {
+                mergedSession.bindLocked();
+            }
+        }
+    }
+
+    @GuardedBy("mLock")
+    void invalidateLockscreenSessionsLocked() {
+        for (int i = mSessionInfos.size() - 1; i >= 0; i--) {
+            final SmartspaceSessionInfo info = mSessionInfos.valueAt(i);
+            if (!"lockscreen".equals(info.mSmartspaceConfig.getUiSurface())
+                    || !SYSTEM_UI_PACKAGE.equals(info.mSmartspaceConfig.getPackageName())) continue;
+            info.invalidateLocked();
+            onDestroyLocked(mSessionInfos.keyAt(i));
+        }
     }
 
     @Override
@@ -285,7 +376,9 @@ public class SmartspacePerUserService extends
         }
 
         for (SmartspaceSessionInfo sessionInfo : mSessionInfos.values()) {
-            sessionInfo.resurrectSessionLocked(this, sessionInfo.mToken);
+            if (sessionInfo.mMergedSession == null) {
+                sessionInfo.resurrectSessionLocked(this);
+            }
         }
     }
 
@@ -333,6 +426,8 @@ public class SmartspacePerUserService extends
         private final SmartspaceSessionId mSessionId;
         @NonNull
         private final SmartspaceConfig mSmartspaceConfig;
+        @Nullable
+        private final MergedSmartspaceSession mMergedSession;
         private final RemoteCallbackList<ISmartspaceCallback> mCallbacks =
                 new RemoteCallbackList<>();
 
@@ -340,7 +435,8 @@ public class SmartspacePerUserService extends
                 @NonNull final SmartspaceSessionId id,
                 @NonNull final SmartspaceConfig context,
                 @NonNull final IBinder token,
-                @NonNull final IBinder.DeathRecipient deathRecipient) {
+                 @NonNull final IBinder.DeathRecipient deathRecipient,
+                 @Nullable MergedSmartspaceSession mergedSession) {
             if (DEBUG) {
                 Slog.d(TAG, "Creating SmartspaceSessionInfo for session Id=" + id);
             }
@@ -348,6 +444,7 @@ public class SmartspacePerUserService extends
             mSmartspaceConfig = context;
             mToken = token;
             mDeathRecipient = deathRecipient;
+            mMergedSession = mergedSession;
         }
 
         void addCallbackLocked(ISmartspaceCallback callback) {
@@ -364,6 +461,14 @@ public class SmartspacePerUserService extends
                         + " and callback=" + callback.asBinder());
             }
             mCallbacks.unregister(callback);
+        }
+
+        void invalidateLocked() {
+            if (mMergedSession != null) {
+                mMergedSession.invalidateLocked();
+            } else {
+                mCallbacks.broadcast(callback -> MergedSmartspaceSession.sendTargets(callback, null));
+            }
         }
 
         boolean linkToDeath() {
@@ -388,16 +493,19 @@ public class SmartspacePerUserService extends
                 mToken.unlinkToDeath(mDeathRecipient, 0);
             }
             mCallbacks.kill();
+            if (mMergedSession != null) {
+                mMergedSession.destroyLocked();
+            }
         }
 
-        void resurrectSessionLocked(SmartspacePerUserService service, IBinder token) {
+        void resurrectSessionLocked(SmartspacePerUserService service) {
             int callbackCount = mCallbacks.getRegisteredCallbackCount();
             if (DEBUG) {
                 Slog.d(TAG, "Resurrecting remote service (" + service.getRemoteServiceLocked()
                         + ") for session Id=" + mSessionId + " and "
                         + callbackCount + " callbacks.");
             }
-            service.onCreateSmartspaceSessionLocked(mSmartspaceConfig, mSessionId, token);
+            service.createRemoteSessionLocked(mSmartspaceConfig, mSessionId);
             mCallbacks.broadcast(
                     callback -> service.registerSmartspaceUpdatesLocked(mSessionId, callback));
         }
