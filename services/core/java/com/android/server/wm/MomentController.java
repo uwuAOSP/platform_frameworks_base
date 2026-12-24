@@ -1524,10 +1524,13 @@ final class MomentController {
                     // Publish the navigation destination before any such callback sees the task.
                     state.setCenter(handoffBounds.centerX(), handoffBounds.centerY());
                 }
-                state.enterCompact(restoreScale);
+                state.enterCompact(restoreScale, false /* blockInput */);
             }
             markNoAnimationLocked(rootTask);
             rootTask.setWindowingMode(WINDOWING_MODE_MOMENT);
+            if (compact && rootTask.getWindowingMode() == WINDOWING_MODE_MOMENT) {
+                state.setCompactInputBlocked(true);
+            }
             ensureMomentTaskLayoutLocked(rootTask, state);
             constrainMomentPositionLocked(rootTask, state);
             if (compact) {

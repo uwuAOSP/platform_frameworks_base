@@ -247,6 +247,10 @@ final class MomentTaskSurfaceState {
     }
 
     void enterCompact(float restoreScale) {
+        enterCompact(restoreScale, true /* blockInput */);
+    }
+
+    void enterCompact(float restoreScale, boolean blockInput) {
         if (mMomentCompact) {
             return;
         }
@@ -254,7 +258,9 @@ final class MomentTaskSurfaceState {
         mCompactScale = mScale;
         mCompactStashedSide = 0;
         mMomentCompact = true;
-        setCompactInputBlocked(true);
+        if (blockInput) {
+            setCompactInputBlocked(true);
+        }
     }
 
     boolean isCompactInputBlocked() {
