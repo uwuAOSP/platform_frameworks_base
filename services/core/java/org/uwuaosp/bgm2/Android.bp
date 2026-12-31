@@ -1,0 +1,16 @@
+//
+// SPDX-FileCopyrightText: The uwuAOSP Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+aconfig_declarations {
+    name: "uwu_bgm_flags",
+    package: "org.uwuaosp.aconfig.bgm",
+    container: "system",
+    srcs: ["flags.aconfig"],
+}
+
+java_aconfig_library {
+    name: "uwu_bgm_flags_lib",
+    aconfig_declarations: "uwu_bgm_flags",
+}

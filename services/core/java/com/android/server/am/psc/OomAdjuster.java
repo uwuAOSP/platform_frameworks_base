@@ -2009,6 +2009,12 @@ public abstract class OomAdjuster {
             }
         }
 
+        final org.uwuaosp.bgm2.BgmInternal bgm =
+                com.android.server.LocalServices.getService(org.uwuaosp.bgm2.BgmInternal.class);
+        if (bgm != null) {
+            adj = bgm.adjustOomAdj(app.getApplicationUid(), adj);
+        }
+
         if (app.isZramWrittenBack()) {
             app.setCurAdj(Math.min(adj, getAdjForZramWriteback()));
         } else {

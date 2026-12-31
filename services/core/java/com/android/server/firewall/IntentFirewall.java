@@ -193,12 +193,30 @@ public class IntentFirewall {
 
     public boolean checkService(ComponentName resolvedService, Intent intent, int callerUid,
             int callerPid, String resolvedType, ApplicationInfo resolvedApp) {
+        final org.uwuaosp.bgm2.BgmInternal bgm =
+                com.android.server.LocalServices.getService(org.uwuaosp.bgm2.BgmInternal.class);
+        if (bgm != null && resolvedApp != null
+                && !bgm.checkComponentStart(org.uwuaosp.bgm2.BgmInternal.COMPONENT_SERVICE,
+                        intent, callerUid, null, resolvedApp.uid, resolvedApp.packageName)) {
+            return false;
+        }
         return checkIntent(mServiceResolver, resolvedService, TYPE_SERVICE, intent, callerUid,
                 callerPid, resolvedType, resolvedApp.uid);
     }
 
     public boolean checkBroadcast(Intent intent, int callerUid, int callerPid,
             String resolvedType, int receivingUid) {
+        final org.uwuaosp.bgm2.BgmInternal bgm =
+                com.android.server.LocalServices.getService(org.uwuaosp.bgm2.BgmInternal.class);
+        if (bgm != null && intent != null) {
+            final ComponentName comp = intent.getComponent();
+            final String targetPkg = comp != null ? comp.getPackageName() : intent.getPackage();
+            if (!bgm.checkComponentStart(
+                    org.uwuaosp.bgm2.BgmInternal.COMPONENT_BROADCAST,
+                    intent, callerUid, null, receivingUid, targetPkg)) {
+                return false;
+            }
+        }
         return checkIntent(mBroadcastResolver, intent.getComponent(), TYPE_BROADCAST, intent,
                 callerUid, callerPid, resolvedType, receivingUid);
     }

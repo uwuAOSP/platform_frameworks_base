@@ -1405,9 +1405,21 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
         if (!wasAnyVisible && anyVisible) {
             mAtm.mVisibleActivityProcessTracker.onAnyActivityVisible(this);
             mAtm.mWindowManager.onProcessActivityVisibilityChanged(mUid, true /*visible*/);
+            final com.android.server.AppBackgroundModeInternal bgm =
+                    com.android.server.LocalServices.getService(
+                            com.android.server.AppBackgroundModeInternal.class);
+            if (bgm != null) {
+                bgm.onProcessActivityStateChanged(mUid, mPid, mInfo.uid, true);
+            }
         } else if (wasAnyVisible && !anyVisible) {
             mAtm.mVisibleActivityProcessTracker.onAllActivitiesInvisible(this);
             mAtm.mWindowManager.onProcessActivityVisibilityChanged(mUid, false /*visible*/);
+            final com.android.server.AppBackgroundModeInternal bgm =
+                    com.android.server.LocalServices.getService(
+                            com.android.server.AppBackgroundModeInternal.class);
+            if (bgm != null) {
+                bgm.onProcessActivityStateChanged(mUid, mPid, mInfo.uid, false);
+            }
         } else if (wasAnyVisible && !wasResumed && hasResumedActivity()) {
             mAtm.mVisibleActivityProcessTracker.onActivityResumedWhileVisible(this);
         }

@@ -2479,6 +2479,10 @@ public class CachedAppOptimizer {
             Slog.d(TAG_AM, "reportOneUidFrozenStateChanged uid " + uid + " frozen = " + frozen);
         }
 
+        // Connectivity checks the BGM socket wake registration in its freeze callback.
+        if (mAm.mBgmInternal != null) {
+            mAm.mBgmInternal.onUidFrozenStateChanged(uid, frozen);
+        }
         mAm.reportUidFrozenStateChanged(uids, frozenStates);
     }
 
@@ -3119,8 +3123,14 @@ public class CachedAppOptimizer {
     }
 
     private boolean handleTombstoneBinderActivity(ProcessRecord proc, String reason) {
+        if (proc == null) {
+            return false;
+        }
+        if (mAm.mBgmInternal != null) {
+            return mAm.mBgmInternal.onBinderException(proc.getApplicationUid(), reason);
+        }
         final AppBackgroundModeController controller = mAm.mAppBackgroundModeController;
-        if (proc == null || controller == null || !controller.isTombstoneMode(proc)) {
+        if (controller == null || !controller.isTombstoneMode(proc)) {
             return false;
         }
         controller.onBinderActivity(proc.getApplicationUid(), reason);

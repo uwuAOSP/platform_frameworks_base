@@ -1,0 +1,21 @@
+#
+# SPDX-FileCopyrightText: The uwuAOSP Project
+# SPDX-License-Identifier: Apache-2.0
+#
+
+package: "org.uwuaosp.aconfig.bgm"
+container: "system"
+
+flag {
+    name: "disable_bgm_v1"
+    namespace: "uwu_bgm"
+    description: "Disable legacy uwuAOSP background manager v1 (falls back to stock AOSP when bgm_v2 is also false)"
+    bug: "0"
+}
+
+flag {
+    name: "bgm_v2"
+    namespace: "uwu_bgm"
+    description: "Enable uwuAOSP background manager v2 and disable legacy v1"
+    bug: "0"
+}
