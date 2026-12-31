@@ -333,6 +333,7 @@ void UwUBootLogHud::start() {
 
 void UwUBootLogHud::stop() {
     if (!mRunning.exchange(false)) return;
+    exitTerminal();
     if (mKeyThread.joinable()) mKeyThread.join();
     if (mLogThread.joinable()) mLogThread.join();
 }
@@ -346,10 +347,143 @@ void UwUBootLogHud::onBootExiting() {
         mStatusText = "Ready";
         mFooterDirty.store(true, std::memory_order_relaxed);
     }
+    mTermDirty.store(true, std::memory_order_relaxed);
+}
+
+void UwUBootLogHud::setTouchGrab(bool grab) {
+    std::lock_guard<std::mutex> lock(mTouchFdsMutex);
+    if (mTouchGrabbed == grab) return;
+    for (int fd : mTouchFds) {
+        ioctl(fd, EVIOCGRAB, grab ? 1 : 0);
+    }
+    mTouchGrabbed = grab;
+}
+
+void UwUBootLogHud::enterTerminal() {
+    if (mTerminalActive.exchange(true, std::memory_order_relaxed)) return;
+    if (mTerminal == nullptr) {
+        mTerminal = std::make_unique<UwUBootTerminal>();
+    }
+    const int texW = mTexWidthAtomic.load(std::memory_order_relaxed);
+    const int texH = mTexHeightAtomic.load(std::memory_order_relaxed);
+    const int kbH = std::clamp(texH * 33 / 100, 320, 780);
+    const int kbTopY = std::max(160, texH - kbH - 12);
+    const int headerBotY = std::max(64, texH * 5 / 100 + 44);
+    mTermHeaderBottomY.store(headerBotY, std::memory_order_relaxed);
+    mTermBottomY.store(kbTopY - 8, std::memory_order_relaxed);
+    mTerminal->layoutKeyboard(texW, kbTopY, texH - 8);
+
+    const int cols = std::max(24, (texW - 32) / std::max(8, mBodyFont.cellWidth));
+    const int rows = std::max(8, (kbTopY - headerBotY - 16) / std::max(14, mBodyFont.lineHeight));
+    const bool ok = mTerminal->start(
+            rows, cols,
+            [this]() { mTermDirty.store(true, std::memory_order_relaxed); },
+            [this]() {
+                mTerminalActive.store(false, std::memory_order_relaxed);
+                setTouchGrab(false);
+                mLogDirty.store(true, std::memory_order_relaxed);
+                mFooterDirty.store(true, std::memory_order_relaxed);
+            });
+    if (!ok) {
+        mTerminalActive.store(false, std::memory_order_relaxed);
+        return;
+    }
+    setTouchGrab(true);
+    mTermDirty.store(true, std::memory_order_relaxed);
+}
+
+void UwUBootLogHud::exitTerminal() {
+    if (!mTerminalActive.exchange(false, std::memory_order_relaxed)) return;
+    setTouchGrab(false);
+    if (mTerminal != nullptr) {
+        mTerminal->stop();
+    }
+    mLogDirty.store(true, std::memory_order_relaxed);
+    mFooterDirty.store(true, std::memory_order_relaxed);
+}
+
+void UwUBootLogHud::handlePhysicalKey(int code, bool shift, bool ctrl) {
+    if (mTerminal == nullptr || !mTerminal->isRunning()) return;
+    switch (code) {
+        case KEY_ENTER:
+        case KEY_KPENTER:
+            mTerminal->writeInput("\r");
+            return;
+        case KEY_BACKSPACE:
+            mTerminal->writeInput("\x7f");
+            return;
+        case KEY_TAB:
+            mTerminal->writeInput("\t");
+            return;
+        case KEY_ESC:
+            mTerminal->writeInput("\x1b");
+            return;
+        case KEY_UP:
+            mTerminal->writeInput("\x1b[A");
+            return;
+        case KEY_DOWN:
+            mTerminal->writeInput("\x1b[B");
+            return;
+        case KEY_RIGHT:
+            mTerminal->writeInput("\x1b[C");
+            return;
+        case KEY_LEFT:
+            mTerminal->writeInput("\x1b[D");
+            return;
+        case KEY_SPACE:
+            mTerminal->writeInput(" ");
+            return;
+        default:
+            break;
+    }
+
+    static const struct {
+        int code;
+        char lower;
+        char upper;
+    } kKeyMap[] = {
+        {KEY_A, 'a', 'A'}, {KEY_B, 'b', 'B'}, {KEY_C, 'c', 'C'}, {KEY_D, 'd', 'D'},
+        {KEY_E, 'e', 'E'}, {KEY_F, 'f', 'F'}, {KEY_G, 'g', 'G'}, {KEY_H, 'h', 'H'},
+        {KEY_I, 'i', 'I'}, {KEY_J, 'j', 'J'}, {KEY_K, 'k', 'K'}, {KEY_L, 'l', 'L'},
+        {KEY_M, 'm', 'M'}, {KEY_N, 'n', 'N'}, {KEY_O, 'o', 'O'}, {KEY_P, 'p', 'P'},
+        {KEY_Q, 'q', 'Q'}, {KEY_R, 'r', 'R'}, {KEY_S, 's', 'S'}, {KEY_T, 't', 'T'},
+        {KEY_U, 'u', 'U'}, {KEY_V, 'v', 'V'}, {KEY_W, 'w', 'W'}, {KEY_X, 'x', 'X'},
+        {KEY_Y, 'y', 'Y'}, {KEY_Z, 'z', 'Z'},
+        {KEY_1, '1', '!'}, {KEY_2, '2', '@'}, {KEY_3, '3', '#'}, {KEY_4, '4', '$'},
+        {KEY_5, '5', '%'}, {KEY_6, '6', '^'}, {KEY_7, '7', '&'}, {KEY_8, '8', '*'},
+        {KEY_9, '9', '('}, {KEY_0, '0', ')'},
+        {KEY_MINUS, '-', '_'}, {KEY_EQUAL, '=', '+'}, {KEY_LEFTBRACE, '[', '{'},
+        {KEY_RIGHTBRACE, ']', '}'}, {KEY_BACKSLASH, '\\', '|'}, {KEY_SEMICOLON, ';', ':'},
+        {KEY_APOSTROPHE, '\'', '"'}, {KEY_GRAVE, '`', '~'}, {KEY_COMMA, ',', '<'},
+        {KEY_DOT, '.', '>'}, {KEY_SLASH, '/', '?'},
+    };
+    for (const auto& entry : kKeyMap) {
+        if (entry.code == code) {
+            char c = shift ? entry.upper : entry.lower;
+            if (ctrl && entry.upper >= 'A' && entry.upper <= 'Z') {
+                c = static_cast<char>(entry.upper - '@');
+            }
+            mTerminal->writeInput(std::string_view(&c, 1));
+            return;
+        }
+    }
 }
 
 void UwUBootLogHud::keyWatcherLoop() {
-    std::vector<int> fds;
+    struct InputDev {
+        int fd = -1;
+        bool isTouch = false;
+        int minX = 0;
+        int maxX = 1080;
+        int minY = 0;
+        int maxY = 2400;
+        int rawX = 0;
+        int rawY = 0;
+        bool touchDown = false;
+        bool prevTouchDown = false;
+    };
+
+    std::vector<InputDev> devs;
     DIR* dir = opendir("/dev/input");
     if (dir != nullptr) {
         struct dirent* ent = nullptr;
@@ -359,9 +493,36 @@ void UwUBootLogHud::keyWatcherLoop() {
             int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
             if (fd < 0) continue;
             uint8_t keyBits[(KEY_MAX + 7) / 8] = {};
-            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits) >= 0 &&
-                (hasKeyBit(keyBits, KEY_VOLUMEDOWN) || hasKeyBit(keyBits, KEY_VOLUMEUP))) {
-                fds.push_back(fd);
+            uint8_t absBits[(ABS_MAX + 7) / 8] = {};
+            const bool hasKeys =
+                    ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits) >= 0 &&
+                    (hasKeyBit(keyBits, KEY_VOLUMEDOWN) || hasKeyBit(keyBits, KEY_VOLUMEUP) ||
+                     hasKeyBit(keyBits, KEY_ENTER));
+            const bool hasTouch =
+                    ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absBits)), absBits) >= 0 &&
+                    hasKeyBit(absBits, ABS_MT_POSITION_X) && hasKeyBit(absBits, ABS_MT_POSITION_Y);
+
+            if (hasKeys || hasTouch) {
+                InputDev dev;
+                dev.fd = fd;
+                dev.isTouch = hasTouch;
+                if (hasTouch) {
+                    struct input_absinfo absX {};
+                    struct input_absinfo absY {};
+                    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &absX) >= 0 &&
+                        absX.maximum > absX.minimum) {
+                        dev.minX = absX.minimum;
+                        dev.maxX = absX.maximum;
+                    }
+                    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &absY) >= 0 &&
+                        absY.maximum > absY.minimum) {
+                        dev.minY = absY.minimum;
+                        dev.maxY = absY.maximum;
+                    }
+                    std::lock_guard<std::mutex> lock(mTouchFdsMutex);
+                    mTouchFds.push_back(fd);
+                }
+                devs.push_back(dev);
             } else {
                 close(fd);
             }
@@ -369,41 +530,132 @@ void UwUBootLogHud::keyWatcherLoop() {
         closedir(dir);
     }
 
-    if (fds.empty()) return;
+    if (devs.empty()) return;
 
-    std::vector<struct pollfd> pfds(fds.size());
-    for (size_t i = 0; i < fds.size(); ++i) {
-        pfds[i].fd = fds[i];
+    std::vector<struct pollfd> pfds(devs.size());
+    for (size_t i = 0; i < devs.size(); ++i) {
+        pfds[i].fd = devs[i].fd;
         pfds[i].events = POLLIN;
     }
+
+    bool volUpHeld = false;
+    bool volDownHeld = false;
+    bool physShiftHeld = false;
+    bool physCtrlHeld = false;
 
     while (mRunning.load(std::memory_order_relaxed)) {
         int ret = poll(pfds.data(), pfds.size(), 100);
         if (ret <= 0) continue;
         for (size_t i = 0; i < pfds.size(); ++i) {
             if (!(pfds[i].revents & POLLIN)) continue;
+            InputDev& dev = devs[i];
             struct input_event ev;
-            while (read(pfds[i].fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
-                if (ev.type == EV_KEY && ev.value == 1) {
-                    if (ev.code == KEY_VOLUMEDOWN) {
-                        bool next = !mVisible.load(std::memory_order_relaxed);
-                        mVisible.store(next, std::memory_order_relaxed);
-                        if (next) mLogDirty.store(true, std::memory_order_relaxed);
-                        mFooterDirty.store(true, std::memory_order_relaxed);
-                    } else if (ev.code == KEY_VOLUMEUP &&
-                               mVisible.load(std::memory_order_relaxed)) {
-                        int cur = mFilterMode.load(std::memory_order_relaxed);
-                        int next = (cur + 1) % static_cast<int>(FilterMode::kCount);
-                        mFilterMode.store(next, std::memory_order_relaxed);
-                        mLogDirty.store(true, std::memory_order_relaxed);
-                        mFooterDirty.store(true, std::memory_order_relaxed);
+            while (read(dev.fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
+                if (ev.type == EV_KEY) {
+                    if (ev.code == KEY_LEFTSHIFT || ev.code == KEY_RIGHTSHIFT) {
+                        physShiftHeld = (ev.value != 0);
+                        continue;
                     }
+                    if (ev.code == KEY_LEFTCTRL || ev.code == KEY_RIGHTCTRL) {
+                        physCtrlHeld = (ev.value != 0);
+                        continue;
+                    }
+                    if (ev.code == KEY_VOLUMEUP) {
+                        volUpHeld = (ev.value != 0);
+                    } else if (ev.code == KEY_VOLUMEDOWN) {
+                        volDownHeld = (ev.value != 0);
+                    } else if (ev.code == BTN_TOUCH && dev.isTouch) {
+                        dev.touchDown = (ev.value != 0);
+                        continue;
+                    }
+
+                    if (ev.value == 1) {
+                        const bool termActive = mTerminalActive.load(std::memory_order_relaxed);
+                        if (termActive) {
+                            if (ev.code == KEY_VOLUMEDOWN) {
+                                exitTerminal();
+                            } else if (ev.code != KEY_VOLUMEUP) {
+                                handlePhysicalKey(ev.code, physShiftHeld, physCtrlHeld);
+                            }
+                        } else {
+                            // Vol+ + Vol- chord while BootConsole log HUD is visible opens terminal.
+                            if (mVisible.load(std::memory_order_relaxed) && volUpHeld && volDownHeld) {
+                                enterTerminal();
+                            } else if (ev.code == KEY_VOLUMEDOWN) {
+                                bool next = !mVisible.load(std::memory_order_relaxed);
+                                mVisible.store(next, std::memory_order_relaxed);
+                                if (next) mLogDirty.store(true, std::memory_order_relaxed);
+                                mFooterDirty.store(true, std::memory_order_relaxed);
+                            } else if (ev.code == KEY_VOLUMEUP &&
+                                       mVisible.load(std::memory_order_relaxed)) {
+                                int cur = mFilterMode.load(std::memory_order_relaxed);
+                                int next = (cur + 1) % static_cast<int>(FilterMode::kCount);
+                                mFilterMode.store(next, std::memory_order_relaxed);
+                                mLogDirty.store(true, std::memory_order_relaxed);
+                                mFooterDirty.store(true, std::memory_order_relaxed);
+                            }
+                        }
+                    }
+                } else if (ev.type == EV_ABS && dev.isTouch) {
+                    if (ev.code == ABS_MT_POSITION_X) {
+                        dev.rawX = ev.value;
+                    } else if (ev.code == ABS_MT_POSITION_Y) {
+                        dev.rawY = ev.value;
+                    } else if (ev.code == ABS_MT_TRACKING_ID) {
+                        dev.touchDown = (ev.value >= 0);
+                    }
+                } else if (ev.type == EV_SYN && ev.code == SYN_REPORT && dev.isTouch) {
+                    const int texW = mTexWidthAtomic.load(std::memory_order_relaxed);
+                    const int texH = mTexHeightAtomic.load(std::memory_order_relaxed);
+                    const int spanX = std::max(1, dev.maxX - dev.minX);
+                    const int spanY = std::max(1, dev.maxY - dev.minY);
+                    const int tx = std::clamp(
+                            static_cast<int>(static_cast<int64_t>(dev.rawX - dev.minX) * texW / spanX),
+                            0, texW - 1);
+                    const int ty = std::clamp(
+                            static_cast<int>(static_cast<int64_t>(dev.rawY - dev.minY) * texH / spanY),
+                            0, texH - 1);
+
+                    if (mTerminalActive.load(std::memory_order_relaxed) && mTerminal != nullptr) {
+                        if (dev.touchDown && !dev.prevTouchDown) {
+                            bool exitReq = false;
+                            if (mTerminal->onTouchDown(
+                                        tx, ty, mTermHeaderBottomY.load(std::memory_order_relaxed),
+                                        mTermBottomY.load(std::memory_order_relaxed), &exitReq)) {
+                                if (exitReq) {
+                                    exitTerminal();
+                                } else {
+                                    mTermDirty.store(true, std::memory_order_relaxed);
+                                }
+                            }
+                        } else if (dev.touchDown && dev.prevTouchDown) {
+                            if (mTerminal->onTouchMove(tx, ty)) {
+                                mTermDirty.store(true, std::memory_order_relaxed);
+                            }
+                        } else if (!dev.touchDown && dev.prevTouchDown) {
+                            if (mTerminal->onTouchUp(tx, ty)) {
+                                mTermDirty.store(true, std::memory_order_relaxed);
+                            }
+                        }
+                    } else if (mVisible.load(std::memory_order_relaxed) &&
+                               dev.touchDown && !dev.prevTouchDown) {
+                        // Tapping the BootConsole bottom footer bar opens the interactive terminal.
+                        if (ty >= texH - std::max(140, texH * 9 / 100)) {
+                            enterTerminal();
+                        }
+                    }
+                    dev.prevTouchDown = dev.touchDown;
                 }
             }
         }
     }
 
-    for (int fd : fds) close(fd);
+    setTouchGrab(false);
+    {
+        std::lock_guard<std::mutex> lock(mTouchFdsMutex);
+        mTouchFds.clear();
+    }
+    for (const auto& dev : devs) close(dev.fd);
 }
 
 void UwUBootLogHud::pollBootProperties() {
@@ -746,6 +998,8 @@ void UwUBootLogHud::ensureMetrics(int displayWidth, int displayHeight) {
     mTexWidth = std::min(displayWidth, 1080);
     mTexHeight = std::max(
             1, static_cast<int>(static_cast<int64_t>(displayHeight) * mTexWidth / displayWidth));
+    mTexWidthAtomic.store(mTexWidth, std::memory_order_relaxed);
+    mTexHeightAtomic.store(mTexHeight, std::memory_order_relaxed);
     mPaddingX = std::max(16, mTexWidth * 3 / 100);
     mPaddingTop = std::max(24, mTexHeight * 5 / 100);
     mPaddingBottom = std::max(12, mTexHeight / 160);
@@ -761,6 +1015,7 @@ void UwUBootLogHud::ensureMetrics(int displayWidth, int displayHeight) {
     mFooterTexAllocated = false;
     mLogDirty.store(true, std::memory_order_relaxed);
     mFooterDirty.store(true, std::memory_order_relaxed);
+    mTermDirty.store(true, std::memory_order_relaxed);
 }
 
 void UwUBootLogHud::ensureLogTexture() {
@@ -1226,6 +1481,244 @@ void UwUBootLogHud::drawOverlay(int displayWidth, int displayHeight) {
     glDisableVertexAttribArray(mTexUvLoc);
 
     if (!prevBlend) glDisable(GL_BLEND);
+    if (prevScissor) glEnable(GL_SCISSOR_TEST);
+    glUseProgram(prevProgram);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex));
+    glActiveTexture(static_cast<GLenum>(prevActiveTex));
+}
+
+void UwUBootLogHud::fillRect(std::vector<uint32_t>& buf, int bufW, int bufH, int x, int y,
+                             int w, int h, uint32_t rgba) {
+    const int x0 = std::max(0, x);
+    const int y0 = std::max(0, y);
+    const int x1 = std::min(bufW, x + w);
+    const int y1 = std::min(bufH, y + h);
+    if (x0 >= x1 || y0 >= y1) return;
+    for (int py = y0; py < y1; ++py) {
+        uint32_t* row = buf.data() + static_cast<size_t>(py) * static_cast<size_t>(bufW);
+        std::fill(row + x0, row + x1, rgba);
+    }
+}
+
+void UwUBootLogHud::fillRoundRect(std::vector<uint32_t>& buf, int bufW, int bufH, int x, int y,
+                                  int w, int h, int radius, uint32_t rgba) {
+    if (w <= 0 || h <= 0) return;
+    const int r = std::min(radius, std::min(w, h) / 2);
+    const int x0 = std::max(0, x);
+    const int y0 = std::max(0, y);
+    const int x1 = std::min(bufW, x + w);
+    const int y1 = std::min(bufH, y + h);
+    const uint8_t cr = static_cast<uint8_t>(rgba & 0xFFu);
+    const uint8_t cg = static_cast<uint8_t>((rgba >> 8) & 0xFFu);
+    const uint8_t cb = static_cast<uint8_t>((rgba >> 16) & 0xFFu);
+    const int r2 = r * r;
+
+    for (int py = y0; py < y1; ++py) {
+        const int dyTop = (y + r) - py;
+        const int dyBot = py - (y + h - 1 - r);
+        const int dy = (dyTop > 0) ? dyTop : ((dyBot > 0) ? dyBot : 0);
+        for (int px = x0; px < x1; ++px) {
+            const int dxLeft = (x + r) - px;
+            const int dxRight = px - (x + w - 1 - r);
+            const int dx = (dxLeft > 0) ? dxLeft : ((dxRight > 0) ? dxRight : 0);
+            if (dx == 0 || dy == 0 || (dx * dx + dy * dy <= r2)) {
+                blendPixel(buf, bufW, bufH, px, py, cr, cg, cb, 255);
+            }
+        }
+    }
+}
+
+void UwUBootLogHud::rebuildTerminalBitmap() {
+    if (mTerminal == nullptr) return;
+
+    const uint32_t bg = packRgba(8, 9, 12, 255);
+    const uint32_t headerBg = packRgba(16, 19, 26, 255);
+    const uint32_t borderCol = packRgba(44, 48, 60, 255);
+    std::fill(mLogPixels.begin(), mLogPixels.end(), bg);
+
+    const int kbH = std::clamp(mTexHeight * 33 / 100, 320, 780);
+    const int kbTopY = std::max(160, mTexHeight - kbH - 12);
+    const int headerTopY = mPaddingTop;
+    const int headerBotY = headerTopY + mFooterFont.lineHeight + 16;
+    mTermHeaderBottomY.store(headerBotY, std::memory_order_relaxed);
+    mTermBottomY.store(kbTopY - 8, std::memory_order_relaxed);
+
+    mTerminal->layoutKeyboard(mTexWidth, kbTopY, mTexHeight - 8);
+    const int termCols = std::max(24, (mTexWidth - mPaddingX * 2) / std::max(8, mBodyFont.cellWidth));
+    const int termRows =
+            std::max(8, (kbTopY - headerBotY - 16) / std::max(14, mBodyFont.lineHeight));
+    mTerminal->resize(termRows, termCols);
+
+    // Header bar
+    fillRect(mLogPixels, mTexWidth, mTexHeight, 0, 0, mTexWidth, headerBotY, headerBg);
+    fillRect(mLogPixels, mTexWidth, mTexHeight, 0, headerBotY - 2, mTexWidth, 2, borderCol);
+
+    static constexpr const char kBrand[] = "uwuAOSP";
+    static const uint32_t kBrandColors[7] = {
+        packRgba(141, 227, 253, 255),
+        packRgba(146, 216, 252, 255),
+        packRgba(151, 206, 251, 255),
+        packRgba(155, 195, 251, 255),
+        packRgba(166, 203, 252, 255),
+        packRgba(177, 211, 252, 255),
+        packRgba(188, 219, 253, 255),
+    };
+    const int headerBaseY = headerTopY + mFooterFont.ascender;
+    for (int i = 0; i < 7; ++i) {
+        drawChar(mLogPixels, mTexWidth, mTexHeight, mFooterFont,
+                 mPaddingX + i * mFooterFont.cellWidth, headerBaseY, kBrand[i], kBrandColors[i]);
+    }
+
+    bool bootReady = false;
+    {
+        std::lock_guard<std::mutex> lock(mStatusMutex);
+        bootReady = mBootCompleted;
+    }
+    const std::string titleSuffix =
+            bootReady ? " Terminal [BOOT READY - exit]" : " Terminal";
+    const uint32_t titleColor =
+            bootReady ? packRgba(166, 227, 161, 255) : packRgba(165, 185, 210, 255);
+    const int maxTitleChars =
+            std::max(1, (mTexWidth - mPaddingX * 2 - 110) / mFooterFont.cellWidth - 7);
+    drawString(mLogPixels, mTexWidth, mTexHeight, mFooterFont,
+               mPaddingX + 7 * mFooterFont.cellWidth, headerBaseY, titleSuffix, titleColor,
+               maxTitleChars);
+
+    // Top-right close button [X]
+    const int closeW = 76;
+    const int closeH = mFooterFont.lineHeight + 6;
+    const int closeX = mTexWidth - mPaddingX - closeW;
+    const int closeY = headerTopY - 3;
+    fillRoundRect(mLogPixels, mTexWidth, mTexHeight, closeX, closeY, closeW, closeH, 10,
+                  packRgba(44, 34, 42, 255));
+    drawString(mLogPixels, mTexWidth, mTexHeight, mFooterFont,
+               closeX + (closeW - 3 * mFooterFont.cellWidth) / 2, headerBaseY, "[X]",
+               packRgba(243, 139, 168, 255), 3);
+
+    // Terminal output grid
+    std::vector<std::vector<UwUBootTerminal::Cell>> lines;
+    int curRow = -1;
+    int curCol = -1;
+    int scrollOff = 0;
+    mTerminal->snapshotScreen(lines, &curRow, &curCol, &scrollOff);
+    (void)scrollOff;
+
+    const int gridTopY = headerBotY + 8;
+    for (int r = 0; r < static_cast<int>(lines.size()); ++r) {
+        const int rowTopY = gridTopY + r * mBodyFont.lineHeight;
+        const int baselineY = rowTopY + mBodyFont.ascender;
+        const auto& row = lines[static_cast<size_t>(r)];
+        const int cols = std::min(termCols, static_cast<int>(row.size()));
+        for (int c = 0; c < cols; ++c) {
+            const auto& cell = row[static_cast<size_t>(c)];
+            const int cellX = mPaddingX + c * mBodyFont.cellWidth;
+            if ((cell.bg >> 24) != 0) {
+                fillRect(mLogPixels, mTexWidth, mTexHeight, cellX, rowTopY, mBodyFont.cellWidth,
+                         mBodyFont.lineHeight, cell.bg);
+            }
+            if (cell.ch != ' ') {
+                drawChar(mLogPixels, mTexWidth, mTexHeight, mBodyFont, cellX, baselineY, cell.ch,
+                         cell.fg);
+            }
+        }
+    }
+
+    // Cursor block
+    if (curRow >= 0 && curRow < termRows && curCol >= 0 && curCol < termCols) {
+        const int cx = mPaddingX + curCol * mBodyFont.cellWidth;
+        const int cy = gridTopY + curRow * mBodyFont.lineHeight;
+        fillRect(mLogPixels, mTexWidth, mTexHeight, cx, cy, mBodyFont.cellWidth,
+                 mBodyFont.lineHeight, packRgba(141, 227, 253, 255));
+    }
+
+    // Virtual keyboard panel
+    fillRect(mLogPixels, mTexWidth, mTexHeight, 0, kbTopY - 4, mTexWidth, 2, borderCol);
+    fillRect(mLogPixels, mTexWidth, mTexHeight, 0, kbTopY - 2, mTexWidth,
+             mTexHeight - (kbTopY - 2), packRgba(14, 16, 22, 255));
+
+    std::vector<UwUBootTerminal::KeyRect> keys;
+    int pressedIdx = -1;
+    mTerminal->snapshotKeys(keys, &pressedIdx);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto& k = keys[i];
+        uint32_t keyBg = k.isSpecial ? packRgba(32, 37, 48, 255) : packRgba(24, 27, 36, 255);
+        uint32_t keyFg = k.isSpecial ? packRgba(175, 195, 220, 255) : packRgba(230, 235, 245, 255);
+        if (k.isAccent) {
+            keyBg = packRgba(42, 66, 92, 255);
+            keyFg = packRgba(141, 227, 253, 255);
+        }
+        if (static_cast<int>(i) == pressedIdx) {
+            keyBg = packRgba(141, 227, 253, 255);
+            keyFg = packRgba(10, 14, 22, 255);
+        }
+        fillRoundRect(mLogPixels, mTexWidth, mTexHeight, k.x, k.y, k.w, k.h, 10, keyBg);
+
+        const FontSet& kf = (k.label.size() > 2) ? mBodyFont : mFooterFont;
+        const int labelW = static_cast<int>(k.label.size()) * kf.cellWidth;
+        const int lx = k.x + std::max(2, (k.w - labelW) / 2);
+        const int ly = k.y + (k.h - kf.lineHeight) / 2 + kf.ascender;
+        drawString(mLogPixels, mTexWidth, mTexHeight, kf, lx, ly, k.label, keyFg,
+                   static_cast<int>(k.label.size()));
+    }
+}
+
+void UwUBootLogHud::drawTerminal(int displayWidth, int displayHeight) {
+    if (!mTerminalActive.load(std::memory_order_relaxed)) return;
+    if (displayWidth <= 0 || displayHeight <= 0) return;
+
+    GLint prevActiveTex = GL_TEXTURE0;
+    GLint prevTex = 0;
+    GLint prevProgram = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+    const GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+    const GLboolean prevBlend = glIsEnabled(GL_BLEND);
+
+    if (!ensureGlReady()) {
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex));
+        glActiveTexture(static_cast<GLenum>(prevActiveTex));
+        return;
+    }
+
+    ensureMetrics(displayWidth, displayHeight);
+    ensureLogTexture();
+
+    glBindTexture(GL_TEXTURE_2D, mLogTexture);
+    if (mTermDirty.exchange(false, std::memory_order_relaxed)) {
+        rebuildTerminalBitmap();
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mTexWidth, mTexHeight, GL_RGBA,
+                        GL_UNSIGNED_BYTE, mLogPixels.data());
+    }
+
+    static const GLfloat kVerts[] = {
+        -1.0f, -1.0f,
+         1.0f, -1.0f,
+        -1.0f,  1.0f,
+         1.0f,  1.0f,
+    };
+    static const GLfloat kUvs[] = {
+        0.0f, 1.0f,
+        1.0f, 1.0f,
+        0.0f, 0.0f,
+        1.0f, 0.0f,
+    };
+
+    if (prevScissor) glDisable(GL_SCISSOR_TEST);
+    if (prevBlend) glDisable(GL_BLEND);
+
+    glUseProgram(mTexProgram);
+    glUniform1i(mTexSamplerLoc, 0);
+    glEnableVertexAttribArray(mTexPosLoc);
+    glEnableVertexAttribArray(mTexUvLoc);
+    glVertexAttribPointer(mTexPosLoc, 2, GL_FLOAT, GL_FALSE, 0, kVerts);
+    glVertexAttribPointer(mTexUvLoc, 2, GL_FLOAT, GL_FALSE, 0, kUvs);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(mTexPosLoc);
+    glDisableVertexAttribArray(mTexUvLoc);
+
+    if (prevBlend) glEnable(GL_BLEND);
     if (prevScissor) glEnable(GL_SCISSOR_TEST);
     glUseProgram(prevProgram);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex));
