@@ -36,6 +36,10 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 
+#include <memory>
+
+#include "UwUBootLogHud.h"
+
 namespace android {
 
 class Surface;
@@ -257,9 +261,11 @@ private:
     GLuint mTextShader;
     GLuint mImageFadeLocation;
     GLuint mImageTextureLocation;
+    GLint mImageKeyOutBlackLocation = -1;
     GLuint mTextCropAreaLocation;
     GLuint mTextTextureLocation;
     GLuint mImageColorProgressLocation;
+    std::unique_ptr<UwUBootLogHud> mBootLogHud;
 };
 
 // ---------------------------------------------------------------------------

@@ -81,7 +81,14 @@ cc_library_shared {
     name: "libbootanimation_preapex",
     defaults: ["bootanimation_defaults"],
 
-    srcs: ["BootAnimation.cpp"],
+    srcs: [
+        "BootAnimation.cpp",
+        "UwUBootLogHud.cpp",
+    ],
+
+    static_libs: [
+        "libuwu_bootfont",
+    ],
 
     shared_libs: [
         "libui",

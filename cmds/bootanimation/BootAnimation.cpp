@@ -117,6 +117,7 @@ static constexpr size_t TEXT_POS_LEN_MAX = 16;
 static const int DYNAMIC_COLOR_COUNT = 4;
 static const char U_TEXTURE[] = "uTexture";
 static const char U_FADE[] = "uFade";
+static const char U_KEY_OUT_BLACK[] = "uKeyOutBlack";
 static const char U_CROP_AREA[] = "uCropArea";
 static const char U_START_COLOR_PREFIX[] = "uStartColor";
 static const char U_END_COLOR_PREFIX[] = "uEndColor";
@@ -739,6 +740,7 @@ void BootAnimation::initShaders() {
     GLint uvLocation = glGetAttribLocation(mImageShader, A_UV);
     mImageTextureLocation = glGetUniformLocation(mImageShader, U_TEXTURE);
     mImageFadeLocation = glGetUniformLocation(mImageShader, U_FADE);
+    mImageKeyOutBlackLocation = glGetUniformLocation(mImageShader, U_KEY_OUT_BLACK);
     glEnableVertexAttribArray(positionLocation);
     glVertexAttribPointer(positionLocation, 2,  GL_FLOAT, GL_FALSE, 0, quadPositions);
     glVertexAttribPointer(uvLocation, 2, GL_FLOAT, GL_FALSE, 0, quadUVs);
@@ -760,6 +762,10 @@ bool BootAnimation::threadLoop() {
     ATRACE_CALL();
     bool result;
     initShaders();
+    if (!mShuttingDown) {
+        mBootLogHud = std::make_unique<UwUBootLogHud>();
+        mBootLogHud->start();
+    }
 
     // We have no bootanimation file, so we use the stock android logo
     // animation.
@@ -770,6 +776,10 @@ bool BootAnimation::threadLoop() {
         result = movie();
     }
 
+    if (mBootLogHud != nullptr) {
+        mBootLogHud->stop();
+        mBootLogHud.reset();
+    }
     mCallbacks->shutdown();
     eglMakeCurrent(mEgl, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(mEgl, mEglContext);
@@ -825,6 +835,14 @@ bool BootAnimation::android(const Display& display) {
         glDisable(GL_SCISSOR_TEST);
         glClear(GL_COLOR_BUFFER_BIT);
 
+        const bool hudVisible = mBootLogHud != nullptr && mBootLogHud->isVisible();
+        if (hudVisible) {
+            mBootLogHud->drawBackground(display.width, display.height);
+        }
+
+        if (mImageKeyOutBlackLocation >= 0) {
+            glUniform1f(mImageKeyOutBlackLocation, hudVisible ? 1.0f : 0.0f);
+        }
         glEnable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glBindTexture(GL_TEXTURE_2D, mAndroid[1].name);
@@ -834,6 +852,10 @@ bool BootAnimation::android(const Display& display) {
         glEnable(GL_BLEND);
         glBindTexture(GL_TEXTURE_2D, mAndroid[0].name);
         drawTexturedQuad(xc, yc, mAndroid[0].w, mAndroid[0].h, display);
+
+        if (mBootLogHud != nullptr) {
+            mBootLogHud->drawOverlay(display.width, display.height);
+        }
 
         EGLBoolean res = eglSwapBuffers(mEgl, display.eglSurface);
         if (res == EGL_FALSE)
@@ -859,6 +881,9 @@ void BootAnimation::checkExit() {
     property_get(EXIT_PROP_NAME, value, "0");
     int exitnow = atoi(value);
     if (exitnow) {
+        if (mBootLogHud != nullptr) {
+            mBootLogHud->onBootExiting();
+        }
         requestExit();
     }
 }
@@ -1608,6 +1633,10 @@ bool BootAnimation::playAnimation(const Animation& animation) {
                     projectSceneToWindow(display);
                     handleViewport(frameDuration, display);
                     glClear(GL_COLOR_BUFFER_BIT);
+                    const bool hudVisible = mBootLogHud != nullptr && mBootLogHud->isVisible();
+                    if (hudVisible) {
+                        mBootLogHud->drawBackground(display.width, display.height);
+                    }
                     // specify the y center as ceiling((height - frame.trimHeight) / 2)
                     // which is equivalent to height - (yc + frame.trimHeight)
                     const int frameDrawY = display.height - (yc + trimHeight);
@@ -1615,6 +1644,9 @@ bool BootAnimation::playAnimation(const Animation& animation) {
                     glUseProgram(mImageShader);
                     glUniform1i(mImageTextureLocation, 0);
                     glUniform1f(mImageFadeLocation, fade);
+                    if (mImageKeyOutBlackLocation >= 0) {
+                        glUniform1f(mImageKeyOutBlackLocation, hudVisible ? 1.0f : 0.0f);
+                    }
                     if (animation.dynamicColoringEnabled) {
                         glUniform1f(mImageColorProgressLocation, colorProgress);
                     }
@@ -1642,6 +1674,10 @@ bool BootAnimation::playAnimation(const Animation& animation) {
                         int posX = TEXT_CENTER_VALUE;
                         drawProgress(lastDisplayedProgress,
                             animation.progressFont, posX, posY, display);
+                    }
+
+                    if (mBootLogHud != nullptr) {
+                        mBootLogHud->drawOverlay(display.width, display.height);
                     }
 
                     eglSwapBuffers(mEgl, display.eglSurface);

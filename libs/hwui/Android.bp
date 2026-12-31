@@ -899,3 +899,15 @@ cc_benchmark {
         "tests/microbench/RenderNodeBench.cpp",
     ],
 }
+
+cc_library_static {
+    name: "libuwu_bootfont",
+    visibility: ["//frameworks/base/cmds/bootanimation"],
+    srcs: ["bootfont/UwUBootFont.cpp"],
+    export_include_dirs: ["bootfont"],
+    whole_static_libs: ["libft2.nodep"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

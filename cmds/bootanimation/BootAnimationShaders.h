@@ -30,6 +30,7 @@ static const char IMAGE_FRAG_DYNAMIC_COLORING_SHADER_SOURCE[] = R"(
     const float cWhiteMaskThreshold = 0.05;
     uniform sampler2D uTexture;
     uniform float uFade;
+    uniform float uKeyOutBlack;
     uniform float uColorProgress;
     uniform vec3 uStartColor0;
     uniform vec3 uStartColor1;
@@ -56,16 +57,24 @@ static const char IMAGE_FRAG_DYNAMIC_COLORING_SHADER_SOURCE[] = R"(
                 + b * mix(uStartColor2, uEndColor2, uColorProgress)
                 + a * mix(uStartColor3, uEndColor3, uColorProgress);
         color = mix(color, vec3((r + g + b + a) * 0.25), useWhiteMask);
-        gl_FragColor = vec4(color.x, color.y, color.z, (1.0 - uFade));
+        float maskAlpha = clamp(max(max(r, g), max(b, a)), 0.0, 1.0);
+        vec3 outColor = mix(color, color / max(maskAlpha, 0.001), uKeyOutBlack);
+        float outAlpha = mix(1.0, maskAlpha, uKeyOutBlack) * (1.0 - uFade);
+        gl_FragColor = vec4(outColor, outAlpha);
     })";
 static const char IMAGE_FRAG_SHADER_SOURCE[] = R"(
     precision mediump float;
     uniform sampler2D uTexture;
     uniform float uFade;
+    uniform float uKeyOutBlack;
     varying highp vec2 vUv;
     void main() {
         vec4 color = texture2D(uTexture, vUv);
-        gl_FragColor = vec4(color.x, color.y, color.z, (1.0 - uFade)) * color.a;
+        float luma = max(color.r, max(color.g, color.b));
+        float keyAlpha = smoothstep(0.02, 0.14, luma);
+        float outAlpha = color.a * mix(1.0, keyAlpha, uKeyOutBlack);
+        vec3 outColor = mix(color.rgb * color.a, color.rgb, uKeyOutBlack);
+        gl_FragColor = vec4(outColor, (1.0 - uFade) * outAlpha);
     })";
 static const char TEXT_FRAG_SHADER_SOURCE[] = R"(
     precision mediump float;
