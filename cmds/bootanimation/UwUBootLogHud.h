@@ -12,10 +12,13 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "UwUBootTerminal.h"
 
 namespace android {
 
@@ -27,12 +30,15 @@ public:
     void start();
     void stop();
     bool isVisible() const { return mVisible.load(std::memory_order_relaxed); }
+    bool isTerminalActive() const { return mTerminalActive.load(std::memory_order_relaxed); }
     void onBootExiting();
 
     // Draw fullscreen log background (call before BootAnimation frame when visible).
     void drawBackground(int displayWidth, int displayHeight);
     // Draw M3E wavy progress bar and centered bottom status/footer (call after BootAnimation frame).
     void drawOverlay(int displayWidth, int displayHeight);
+    // Draw fullscreen interactive terminal + virtual keyboard when terminal mode is active.
+    void drawTerminal(int displayWidth, int displayHeight);
 
 private:
     enum class FilterMode : int {
@@ -84,6 +90,15 @@ private:
 
     void rebuildLogBitmap();
     void rebuildFooterBitmap(bool hudVisible);
+    void rebuildTerminalBitmap();
+    void enterTerminal();
+    void exitTerminal();
+    void setTouchGrab(bool grab);
+    void handlePhysicalKey(int code, bool shift, bool ctrl);
+    void fillRect(std::vector<uint32_t>& buf, int bufW, int bufH, int x, int y, int w, int h,
+                  uint32_t rgba);
+    void fillRoundRect(std::vector<uint32_t>& buf, int bufW, int bufH, int x, int y, int w, int h,
+                       int radius, uint32_t rgba);
     void drawWavyProgress(int displayWidth, int displayHeight, float x0Px, float x1Px, float cyPx,
                           float progress, float phase, float ampPx, float thicknessPx,
                           float wavelengthPx);
@@ -102,9 +117,20 @@ private:
 
     std::atomic<bool> mRunning{false};
     std::atomic<bool> mVisible{false};
+    std::atomic<bool> mTerminalActive{false};
     std::atomic<bool> mLogDirty{true};
     std::atomic<bool> mFooterDirty{true};
+    std::atomic<bool> mTermDirty{true};
     std::atomic<int> mFilterMode{static_cast<int>(FilterMode::kWarnAndAbove)};
+
+    std::mutex mTouchFdsMutex;
+    std::vector<int> mTouchFds;
+    bool mTouchGrabbed = false;
+    std::unique_ptr<UwUBootTerminal> mTerminal;
+    std::atomic<int> mTexWidthAtomic{1080};
+    std::atomic<int> mTexHeightAtomic{2375};
+    std::atomic<int> mTermHeaderBottomY{120};
+    std::atomic<int> mTermBottomY{1500};
 
     std::thread mKeyThread;
     std::thread mLogThread;

@@ -84,6 +84,7 @@ cc_library_shared {
     srcs: [
         "BootAnimation.cpp",
         "UwUBootLogHud.cpp",
+        "UwUBootTerminal.cpp",
     ],
 
     static_libs: [
