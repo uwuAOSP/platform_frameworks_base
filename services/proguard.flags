@@ -74,6 +74,11 @@
 -keepclassmembers class com.android.server.** {
   native <methods>;
 }
+
+# Keep uwuAOSP Background Manager v2 JNI class and native methods even when bgm_v2 is disabled.
+-keep class org.uwuaosp.bgm2.BgmBpfSocketMonitor {
+  native <methods>;
+}
 # TODO(b/210510433): Revisit and fix with @Keep, or consider auto-generating from
 # frameworks/base/services/core/jni/onload.cpp.
 -keep,allowoptimization,allowaccessmodification class com.android.server.broadcastradio.hal1.BroadcastRadioService { *; }

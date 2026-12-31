@@ -741,6 +741,8 @@ public class ActivityManagerService extends IActivityManager.Stub
     private CachedAppOptimizer mCachedAppOptimizer;
     @Nullable AppBackgroundModeController mAppBackgroundModeController;
     @Nullable AppBackgroundModeInternal mAppBackgroundModeInternal;
+    @Nullable org.uwuaosp.bgm2.BgmController mBgmController;
+    @Nullable org.uwuaosp.bgm2.BgmInternal mBgmInternal;
     OomAdjuster mOomAdjuster;
     @GuardedBy("this")
     ProcessStateController mProcessStateController;
@@ -2820,9 +2822,17 @@ public class ActivityManagerService extends IActivityManager.Stub
         if (mAppLockLocalService != null) {
             LocalServices.addService(AppLockInternal.class, mAppLockLocalService);
         }
-        mAppBackgroundModeController = new AppBackgroundModeController(this);
-        mAppBackgroundModeInternal = mAppBackgroundModeController.getLocalService();
-        LocalServices.addService(AppBackgroundModeInternal.class, mAppBackgroundModeInternal);
+        if (org.uwuaosp.aconfig.bgm.Flags.bgmV2()) {
+            mBgmController = new org.uwuaosp.bgm2.BgmController(mContext, new BgmAmBridge(this));
+            mBgmInternal = mBgmController;
+            mAppBackgroundModeInternal = mBgmController;
+            LocalServices.addService(AppBackgroundModeInternal.class, mBgmController);
+            LocalServices.addService(org.uwuaosp.bgm2.BgmInternal.class, mBgmController);
+        } else if (!org.uwuaosp.aconfig.bgm.Flags.disableBgmV1()) {
+            mAppBackgroundModeController = new AppBackgroundModeController(this);
+            mAppBackgroundModeInternal = mAppBackgroundModeController.getLocalService();
+            LocalServices.addService(AppBackgroundModeInternal.class, mAppBackgroundModeInternal);
+        }
         LocalManagerRegistry.addManager(ActivityManagerLocal.class,
                 (ActivityManagerLocal) mInternal);
         mActivityTaskManager.onActivityManagerInternalAdded();
@@ -9711,10 +9721,11 @@ public class ActivityManagerService extends IActivityManager.Stub
             mProcessList.onSystemReady();
             mAppRestrictionController.onSystemReady();
             mMemoryLimiter.onSystemReady();
-            if (mAppBackgroundModeController != null) {
+            if (mBgmController != null) {
+                mBgmController.onSystemReady();
+            } else if (mAppBackgroundModeController != null) {
                 mAppBackgroundModeController.onSystemReady();
             }
-            mMemoryLimiter.onSystemReady();
             mSystemReady = true;
             t.traceEnd();
         }
@@ -18086,6 +18097,10 @@ public class ActivityManagerService extends IActivityManager.Stub
                     final WindowProcessController wpc =
                             (WindowProcessController) procsToKill.get(i);
                     final ProcessRecord pr = (ProcessRecord) wpc.mOwner;
+                    if (mBgmInternal != null
+                            && mBgmInternal.shouldKeepProcessOnSwipe(pr.getApplicationUid())) {
+                        continue;
+                    }
                     if (mAppBackgroundModeController != null
                             && mAppBackgroundModeController.shouldIgnoreTaskRemoval(pr)) {
                         AppBackgroundModeController.logInfo(
@@ -20357,6 +20372,9 @@ public class ActivityManagerService extends IActivityManager.Stub
                 ProcessRecordInternal appInternal) {
             final ProcessRecord app = (ProcessRecord) appInternal;
             mCachedAppOptimizer.onOomAdjustChanged(oldAdj, newAdj, app);
+            if (mBgmInternal != null) {
+                mBgmInternal.onProcessOomAdjChanged(app.getApplicationUid(), oldAdj, newAdj);
+            }
             app.setVerifiedAdj(INVALID_ADJ);
         }
 
@@ -20368,7 +20386,10 @@ public class ActivityManagerService extends IActivityManager.Stub
                 return;
             }
 
-            if (mAppBackgroundModeController != null
+            if (mBgmInternal != null
+                    && mBgmInternal.isUnrestrictedUid(app.getApplicationUid())) {
+                freezePolicy = false;
+            } else if (mAppBackgroundModeController != null
                     && mAppBackgroundModeController.isFullMode(app)) {
                 freezePolicy = false;
             }

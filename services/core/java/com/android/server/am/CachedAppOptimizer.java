@@ -2480,6 +2480,9 @@ public class CachedAppOptimizer {
         }
 
         mAm.reportUidFrozenStateChanged(uids, frozenStates);
+        if (mAm.mBgmInternal != null) {
+            mAm.mBgmInternal.onUidFrozenStateChanged(uid, frozen);
+        }
     }
 
     private void postUidFrozenMessage(int uid, boolean frozen) {
@@ -3119,8 +3122,14 @@ public class CachedAppOptimizer {
     }
 
     private boolean handleTombstoneBinderActivity(ProcessRecord proc, String reason) {
+        if (proc == null) {
+            return false;
+        }
+        if (mAm.mBgmInternal != null) {
+            return mAm.mBgmInternal.onBinderException(proc.getApplicationUid(), reason);
+        }
         final AppBackgroundModeController controller = mAm.mAppBackgroundModeController;
-        if (proc == null || controller == null || !controller.isTombstoneMode(proc)) {
+        if (controller == null || !controller.isTombstoneMode(proc)) {
             return false;
         }
         controller.onBinderActivity(proc.getApplicationUid(), reason);
