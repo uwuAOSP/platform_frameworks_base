@@ -1467,7 +1467,14 @@ final class MomentController {
                     throw new IllegalStateException("Compact handoff must be inside the display");
                 }
             }
-            return convertTaskToMoment(taskId, true, handoffBounds);
+            // Switching modes can resume stopped activities synchronously. Use system_server's
+            // identity for the launch wake lock and app hibernation checks.
+            final long identity = Binder.clearCallingIdentity();
+            try {
+                return convertTaskToMoment(taskId, true, handoffBounds);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
         }
     }
 
