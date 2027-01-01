@@ -356,7 +356,7 @@ final class MomentHandleWindow {
         private boolean mStashVisible;
         private float mStashAlpha;
         private final int mTouchSlop;
-        private final int mDoubleTapSlopSquared;
+        private final MomentHandleGesture mHandleGesture;
         private final int mMaximumFlingVelocity;
         private final Vibrator mVibrator;
         private final VibrationAttributes mVibrationAttributes =
@@ -379,7 +379,6 @@ final class MomentHandleWindow {
         private VelocityTracker mCompactVelocityTracker;
         private float mCompactVelocityX;
         private float mCompactVelocityY;
-        private boolean mExceededTouchSlop;
         private int mResizeEdges = RESIZE_EDGE_NONE;
         private int mActivePointerId = MotionEvent.INVALID_POINTER_ID;
         private int mDownRawX;
@@ -391,23 +390,16 @@ final class MomentHandleWindow {
         private float mResizeStartVectorX;
         private float mResizeStartVectorY;
         private float mResizeStartScale;
-        private long mLastTapUpTime;
-        private int mLastTapRawX;
-        private int mLastTapRawY;
         private final Rect mStartMomentBounds = new Rect();
 
-        private final Runnable mSingleTapRunnable = () -> {
-            mLastTapUpTime = 0;
-            mController.performMomentBack(mTask);
-        };
+        private final Runnable mSingleTapRunnable = this::performPendingBack;
         private final Runnable mLongPressRunnable = () -> {
-            if (mCompact || mInteractionBlocked || mDragging || mResizing
-                    || mExceededTouchSlop || mCloseTriggered) {
+            if (mDestroyed || mCompact || mInteractionBlocked || mDragging || mResizing
+                    || mCloseTriggered) {
                 return;
             }
             mCloseTriggered = true;
-            removeCallbacks(mSingleTapRunnable);
-            mLastTapUpTime = 0;
+            cancelNonCompactGesture();
             mController.closeMomentTask(mTask.mTaskId);
         };
 
@@ -416,8 +408,9 @@ final class MomentHandleWindow {
             setClipChildren(false);
             final ViewConfiguration configuration = ViewConfiguration.get(context);
             mTouchSlop = configuration.getScaledTouchSlop();
-            final int doubleTapSlop = configuration.getScaledDoubleTapSlop();
-            mDoubleTapSlopSquared = doubleTapSlop * doubleTapSlop;
+            mHandleGesture = new MomentHandleGesture(getResources().getDisplayMetrics().density,
+                    configuration.getScaledDoubleTapSlop(), DOUBLE_TAP_TIMEOUT_MS,
+                    MomentController.TEST_FEATURES_ENABLED);
             mMaximumFlingVelocity = configuration.getScaledMaximumFlingVelocity();
             mVibrator = context.getSystemService(Vibrator.class);
             mCompactMotion = new MomentCompactMotionRunner(this::applyCompactMotion);
@@ -437,7 +430,6 @@ final class MomentHandleWindow {
 
         @Override
         protected void onDetachedFromWindow() {
-            removeCallbacks(mSingleTapRunnable);
             cancelNonCompactGesture();
             abortCompactInteraction();
             if (mStashAnimator != null) mStashAnimator.cancel();
@@ -505,6 +497,7 @@ final class MomentHandleWindow {
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
+            if (mDestroyed) return false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     updateTouchableRegion(mHitTestRegion);
@@ -525,26 +518,20 @@ final class MomentHandleWindow {
                     mDragging = false;
                     mResizing = false;
                     mCompactMagnetized = false;
-                    mExceededTouchSlop = false;
-                    final long timeSinceLastTap = event.getEventTime() - mLastTapUpTime;
-                    if (mLastTapUpTime != 0 && timeSinceLastTap <= DOUBLE_TAP_TIMEOUT_MS) {
-                        removeCallbacks(mSingleTapRunnable);
-                    }
+                    removeCallbacks(mSingleTapRunnable);
                     if (mCompact) {
                         obtainCompactVelocityTracker();
                         addCompactVelocityMovement(event);
-                        mLastTapUpTime = 0;
+                        mHandleGesture.cancel();
                         return true;
                     }
                     mResizeEdges = getResizeEdges(event.getX(), event.getY());
                     if (mResizeEdges != RESIZE_EDGE_NONE) {
                         prepareResizeGesture();
-                        mLastTapUpTime = 0;
+                        mHandleGesture.cancel();
                         return true;
                     }
-                    if (timeSinceLastTap > DOUBLE_TAP_TIMEOUT_MS) {
-                        mLastTapUpTime = 0;
-                    }
+                    mHandleGesture.onDown(event.getEventTime(), mDownRawX, mDownRawY);
                     mHandleSurfaces.animateBottomPress(true);
                     obtainCompactVelocityTracker();
                     addCompactVelocityMovement(event);
@@ -570,15 +557,21 @@ final class MomentHandleWindow {
                     addCompactVelocityMovement(event);
                     final int dx = (int) event.getRawX(pointerIndex) - mDownRawX;
                     final int dy = (int) event.getRawY(pointerIndex) - mDownRawY;
-                    mExceededTouchSlop |= Math.hypot(dx, dy) > mTouchSlop;
-                    if (!mDragging && mExceededTouchSlop) {
+                    if (!mDragging && Math.hypot(dx, dy) > mTouchSlop) {
                         mController.beginInteraction(mTask);
                         mDragging = true;
+                        mHandleGesture.onDragStart(dx, dy);
                         removeCallbacks(mLongPressRunnable);
-                        removeCallbacks(mSingleTapRunnable);
                     }
                     if (mDragging) {
                         mDragMotion.track(mStartCenterX + dx, mStartCenterY + dy);
+                    }
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (!mCompact) {
+                        // Preserve pointer handoff for moving, but do not act on a multi-touch lift.
+                        removeCallbacks(mLongPressRunnable);
+                        mHandleGesture.cancel();
                     }
                     return true;
                 case MotionEvent.ACTION_POINTER_UP:
@@ -625,28 +618,7 @@ final class MomentHandleWindow {
                         resetResizeGesture();
                         return true;
                     }
-                    addCompactVelocityMovement(event);
-                    computeCompactVelocity();
-                    if (mDragging) mDragMotion.release(mCompactVelocityX, mCompactVelocityY);
-                    recycleCompactVelocityTracker();
-                    if (!mDragging && !mExceededTouchSlop && isDoubleTap(event)) {
-                        removeCallbacks(mSingleTapRunnable);
-                        mLastTapUpTime = 0;
-                        mController.expandMomentTaskAnimated(mTask.mTaskId);
-                    } else {
-                        if (!mDragging && !mExceededTouchSlop) {
-                            mLastTapUpTime = event.getEventTime();
-                            mLastTapRawX = (int) event.getRawX();
-                            mLastTapRawY = (int) event.getRawY();
-                            removeCallbacks(mSingleTapRunnable);
-                            postDelayed(mSingleTapRunnable, DOUBLE_TAP_TIMEOUT_MS);
-                        } else {
-                            mLastTapUpTime = 0;
-                        }
-                        mHandleSurfaces.animateBottomPress(false);
-                    }
-                    mDragging = false;
-                    mExceededTouchSlop = false;
+                    finishHandleGesture(event);
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     if (mInteractionBlocked) {
@@ -661,16 +633,7 @@ final class MomentHandleWindow {
                         cancelCompactGesture();
                         return true;
                     }
-                    if (mResizeEdges != RESIZE_EDGE_NONE) {
-                        resetResizeGesture();
-                        return true;
-                    }
-                    mLastTapUpTime = 0;
-                    mHandleSurfaces.animateBottomPress(false);
-                    mDragMotion.cancel();
-                    recycleCompactVelocityTracker();
-                    mDragging = false;
-                    mExceededTouchSlop = false;
+                    cancelNonCompactGesture();
                     return true;
                 case MotionEvent.ACTION_OUTSIDE:
                     return false;
@@ -843,15 +806,62 @@ final class MomentHandleWindow {
             if (mResizing) mController.setMomentResizing(mTask, false);
             mResizeEdges = RESIZE_EDGE_NONE;
             mResizing = false;
-            mLastTapUpTime = 0;
+        }
+
+        private void performPendingBack() {
+            mHandleGesture.cancel();
+            if (!mDestroyed && !mInteractionBlocked && !mCompact
+                    && mController.isHandleTapEnabled(mTask, false /* doubleTap */)) {
+                mController.performMomentBack(mTask);
+            }
+        }
+
+        private void finishHandleGesture(MotionEvent event) {
+            final int x = (int) event.getRawX();
+            final int y = (int) event.getRawY();
+            final int dx = x - mDownRawX;
+            final int dy = y - mDownRawY;
+            final MomentHandleGesture.Action action;
+            if (mDragging) {
+                addCompactVelocityMovement(event);
+                computeCompactVelocity();
+                action = mHandleGesture.onDragEnd(event.getEventTime() - event.getDownTime(),
+                        dx, dy, mCompactVelocityX, mCompactVelocityY);
+                if (action == MomentHandleGesture.Action.NONE) {
+                    mDragMotion.release(mCompactVelocityX, mCompactVelocityY);
+                } else {
+                    // Let the task animation take over from the current visible bounds.
+                    mDragMotion.cancel();
+                }
+            } else if (Math.hypot(dx, dy) <= mTouchSlop) {
+                action = mHandleGesture.onTapUp(event.getEventTime(), x, y,
+                        mController.isHandleTapEnabled(mTask, false /* doubleTap */),
+                        mController.isHandleTapEnabled(mTask, true /* doubleTap */));
+            } else {
+                mHandleGesture.cancel();
+                action = MomentHandleGesture.Action.NONE;
+            }
+            recycleCompactVelocityTracker();
+            mHandleSurfaces.animateBottomPress(false);
+            mDragging = false;
+            mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+            switch (action) {
+                case CLOSE -> mController.closeMomentTask(mTask.mTaskId);
+                case EXPAND -> mController.expandMomentTaskAnimated(mTask.mTaskId);
+                case BACK -> mController.performMomentBack(mTask);
+                case DEFER_BACK -> postDelayed(mSingleTapRunnable, DOUBLE_TAP_TIMEOUT_MS);
+                case NONE -> { }
+            }
         }
 
         private void cancelNonCompactGesture() {
             mDragMotion.cancel();
+            mHandleGesture.cancel();
+            removeCallbacks(mSingleTapRunnable);
             removeCallbacks(mLongPressRunnable);
+            recycleCompactVelocityTracker();
             mHandleSurfaces.animateBottomPress(false);
             mDragging = false;
-            mExceededTouchSlop = false;
             mActivePointerId = MotionEvent.INVALID_POINTER_ID;
             resetResizeGesture();
         }
@@ -1120,16 +1130,6 @@ final class MomentHandleWindow {
             if (mVibrator != null && mVibrator.hasVibrator()) {
                 mVibrator.vibrate(VibrationEffect.get(effectId), mVibrationAttributes);
             }
-        }
-
-        private boolean isDoubleTap(MotionEvent event) {
-            if (mLastTapUpTime == 0
-                    || event.getEventTime() - mLastTapUpTime > DOUBLE_TAP_TIMEOUT_MS) {
-                return false;
-            }
-            final int dx = (int) event.getRawX() - mLastTapRawX;
-            final int dy = (int) event.getRawY() - mLastTapRawY;
-            return dx * dx + dy * dy <= mDoubleTapSlopSquared;
         }
     }
 

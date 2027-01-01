@@ -67,6 +67,8 @@ final class MomentController {
 
     private static final String TAG = "Moment";
     private static final String DEBUG_PROPERTY = "persist.debug.wm.moment";
+    static final boolean TEST_FEATURES_ENABLED =
+            SystemProperties.getBoolean("ro.uwu.test_features", false);
 
     private static final String SYSTEM_PACKAGE_NAME = "android";
     private static final float DEFAULT_SCALE = 0.55f;
@@ -2706,6 +2708,15 @@ final class MomentController {
                     0f,
                     MomentMotion.SLOW_SPATIAL, ANIMATION_EXPAND_FULLSCREEN);
         }
+    }
+
+    boolean isHandleTapEnabled(Task task, boolean doubleTap) {
+        // Production builds keep both original gestures, including after an OTA from a test build.
+        if (!TEST_FEATURES_ENABLED) return true;
+        final String key = doubleTap ? Settings.Secure.MOMENT_HANDLE_DOUBLE_TAP_ENABLED
+                : Settings.Secure.MOMENT_HANDLE_SINGLE_TAP_ENABLED;
+        return Settings.Secure.getIntForUser(mService.mContext.getContentResolver(), key, 0,
+                resolveSettingsUserId(task.mUserId)) == 1;
     }
 
     void performMomentBack(Task task) {

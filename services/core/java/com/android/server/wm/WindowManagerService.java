@@ -7184,7 +7184,8 @@ public class WindowManagerService extends IWindowManager.Stub
         final boolean debugMoment = SystemProperties.getBoolean("persist.debug.wm.moment", false);
         final boolean momentEnabled = mMomentController.isEnabledForUser(userId);
         final int gestureSetting = Settings.Secure.getIntForUser(mContext.getContentResolver(),
-                Settings.Secure.MOMENT_NAV_HANDLE_DOUBLE_TAP_ENABLED, 1, userId);
+                Settings.Secure.MOMENT_NAV_HANDLE_DOUBLE_TAP_ENABLED,
+                MomentController.TEST_FEATURES_ENABLED ? 0 : 1, userId);
         if (!momentEnabled || gestureSetting == 0) {
             if (debugMoment) {
                 Slog.d("MomentNavHandle", "Rejected double tap: enabled=" + momentEnabled

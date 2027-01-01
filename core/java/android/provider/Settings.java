@@ -13472,6 +13472,22 @@ public final class Settings {
                 "moment_arc_gesture_height";
 
         /**
+         * Whether tapping a floating Moment window's bottom handle goes back on test builds.
+         * @hide
+         */
+        @Readable
+        public static final String MOMENT_HANDLE_SINGLE_TAP_ENABLED =
+                "moment_handle_single_tap_enabled";
+
+        /**
+         * Whether double tapping a floating Moment window's bottom handle expands it on test builds.
+         * @hide
+         */
+        @Readable
+        public static final String MOMENT_HANDLE_DOUBLE_TAP_ENABLED =
+                "moment_handle_double_tap_enabled";
+
+        /**
          * Whether double tapping the gestural navigation handle invokes Moment.
          * <p>Type: int (0 for false, 1 for true)
          *
