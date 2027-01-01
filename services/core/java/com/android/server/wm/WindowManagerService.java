@@ -7261,14 +7261,19 @@ public class WindowManagerService extends IWindowManager.Stub
                     || !mMomentController.canConvertTaskToCompact(taskId, displayId)) {
                 return false;
             }
+            boolean converted = false;
             try {
                 mMomentController.setCompactReadyCallback(taskId, readyCallback);
                 mMomentController.convertTaskToCompact(taskId, displayId, handoffBounds);
+                converted = true;
                 return true;
             } catch (IllegalStateException e) {
-                mMomentController.setCompactReadyCallback(taskId, null);
                 Slog.d("Moment", "Rejected Compact handoff: " + e.getMessage());
                 return false;
+            } finally {
+                if (!converted) {
+                    mMomentController.setCompactReadyCallback(taskId, null);
+                }
             }
         }
     }

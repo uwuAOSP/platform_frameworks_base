@@ -95,6 +95,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.os.Binder;
 import android.os.IBinder;
+import android.os.IRemoteCallback;
 import android.os.InputConfig;
 import android.os.Parcel;
 import android.os.Parcelable;
@@ -214,6 +215,33 @@ public class WindowManagerServiceTests extends WindowTestsBase {
         ApplicationSharedMemory.sInstance = mSavedSharedMemory;
         mWm.mSensitiveContentPackages.clearBlockedApps();
         Settings.System.clearProviderForTest();
+    }
+
+    @Test
+    public void enterMomentCompact_restoresCallerAndDropsCallbackOnConversionFailure() {
+        final int taskId = 26;
+        final int displayId = 0;
+        final IRemoteCallback callback = mock(IRemoteCallback.class);
+        final MomentController moment = mWm.mMomentController;
+        spyOn(mWm.mAtmService);
+        spyOn(mWm.mPolicy);
+        spyOn(moment);
+        doReturn(true).when(mWm.mAtmService).isCallerRecents(anyInt());
+        doReturn(false).when(mWm.mPolicy).isKeyguardLocked();
+        doReturn(true).when(moment).canConvertTaskToCompact(taskId, displayId);
+        // This local call has no incoming Binder identity. Only the actual conversion should
+        // run with an explicitly cleared identity, even when resuming an activity fails.
+        doAnswer(invocation -> {
+            assertEquals(Process.myUid(), Binder.getCallingUidOrThrow());
+            throw new SecurityException("Activity resume failed");
+        }).when(moment).isEnabled();
+
+        assertThrows(IllegalStateException.class, Binder::getCallingUidOrThrow);
+        assertThrows(SecurityException.class,
+                () -> mWm.enterMomentCompact(taskId, displayId, null, callback));
+        assertThrows(IllegalStateException.class, Binder::getCallingUidOrThrow);
+        verify(moment).setCompactReadyCallback(taskId, callback);
+        verify(moment).setCompactReadyCallback(taskId, null);
     }
 
     @Test
