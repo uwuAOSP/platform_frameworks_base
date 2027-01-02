@@ -852,6 +852,8 @@ public class WindowManagerService extends IWindowManager.Stub
                 Settings.Secure.ACCESSIBILITY_MAGNIFICATION_MAGNIFY_NAV_AND_IME);
         private final Uri mMomentEnabledUri =
                 Settings.Secure.getUriFor(Settings.Secure.MOMENT_ENABLED);
+        private final Uri mMomentGestureStyleUri =
+                Settings.Secure.getUriFor(Settings.Secure.MOMENT_GESTURE_STYLE);
         private final Uri mMomentAppJumpEnabledUri =
                 Settings.Secure.getUriFor(Settings.Secure.MOMENT_APP_JUMP_ENABLED);
         private final Uri mMomentAppJumpSourcePackagesUri =
@@ -895,6 +897,8 @@ public class WindowManagerService extends IWindowManager.Stub
             resolver.registerContentObserver(mMagnifyImeEnabledUri, false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(mMomentEnabledUri, false, this,
+                    UserHandle.USER_ALL);
+            resolver.registerContentObserver(mMomentGestureStyleUri, false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(mMomentAppJumpEnabledUri, false, this,
                     UserHandle.USER_ALL);
@@ -971,6 +975,11 @@ public class WindowManagerService extends IWindowManager.Stub
 
             if (mMomentEnabledUri.equals(uri)) {
                 updateMomentEnabled();
+                return;
+            }
+
+            if (mMomentGestureStyleUri.equals(uri)) {
+                updateMomentGestureStyle();
                 return;
             }
 
@@ -1140,11 +1149,18 @@ public class WindowManagerService extends IWindowManager.Stub
             }
         }
 
+        private void updateMomentGestureStyle() {
+            mMomentController.setLegacyGestures(Settings.Secure.getIntForUser(
+                    mContext.getContentResolver(), Settings.Secure.MOMENT_GESTURE_STYLE,
+                    1, mCurrentUserId) == 1);
+        }
+
         void updateMomentEnabled() {
             final boolean enabled = Settings.Secure.getIntForUser(
                     mContext.getContentResolver(), Settings.Secure.MOMENT_ENABLED, 0,
                     mCurrentUserId) != 0;
             mMomentController.setEnabledFromSettings(enabled);
+            updateMomentGestureStyle();
             mMomentController.setAppJumpSettingsFromSettings(mCurrentUserId,
                     Settings.Secure.getIntForUser(mContext.getContentResolver(),
                             Settings.Secure.MOMENT_APP_JUMP_ENABLED, 0, mCurrentUserId) != 0,
@@ -7184,7 +7200,7 @@ public class WindowManagerService extends IWindowManager.Stub
         final boolean debugMoment = SystemProperties.getBoolean("persist.debug.wm.moment", false);
         final boolean momentEnabled = mMomentController.isEnabledForUser(userId);
         final int gestureSetting = Settings.Secure.getIntForUser(mContext.getContentResolver(),
-                Settings.Secure.MOMENT_NAV_HANDLE_DOUBLE_TAP_ENABLED, 1, userId);
+                Settings.Secure.MOMENT_NAV_HANDLE_DOUBLE_TAP_ENABLED, 0, userId);
         if (!momentEnabled || gestureSetting == 0) {
             if (debugMoment) {
                 Slog.d("MomentNavHandle", "Rejected double tap: enabled=" + momentEnabled

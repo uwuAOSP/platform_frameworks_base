@@ -4233,6 +4233,9 @@
   <java-symbol type="string" name="expand_button_content_description_collapsed" />
   <java-symbol type="string" name="expand_button_content_description_expanded" />
   <java-symbol type="string" name="close_button_text" />
+  <java-symbol type="string" name="moment_window_actions" />
+  <java-symbol type="string" name="moment_window_fullscreen" />
+  <java-symbol type="string" name="moment_window_minimize" />
 
   <java-symbol type="string" name="content_description_collapsed" />
   <java-symbol type="string" name="content_description_expanded" />

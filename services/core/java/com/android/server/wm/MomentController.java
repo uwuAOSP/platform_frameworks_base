@@ -107,6 +107,7 @@ final class MomentController {
     private final ArraySet<ActivityRecord> mEvaluatingBridgeOrientations = new ArraySet<>();
 
     private boolean mEnabled;
+    private boolean mLegacyGestures = true;
     private boolean mAppJumpEnabled;
     private int mAppJumpUserId = UserHandle.USER_NULL;
     private float mDefaultScale = DEFAULT_SCALE;
@@ -1385,6 +1386,27 @@ final class MomentController {
         }
     }
 
+    void setLegacyGestures(boolean legacy) {
+        synchronized (mService.mGlobalLock) {
+            if (mLegacyGestures == legacy) return;
+            mLegacyGestures = legacy;
+            forAllMomentTasksLocked(task -> {
+                final MomentTaskSurfaceState state = getStateLocked(task);
+                if (state == null || state.isMomentCompact() || state.isOpening()
+                        || state.isClosing() || state.isTransformAnimating()) {
+                    return;
+                }
+                // A Legacy window can sit entirely above the display except for its lower bar.
+                if (!legacy) {
+                    state.setScale(clampScaleLocked(task, state, state.getScale()));
+                    constrainMomentPositionLocked(task, state);
+                }
+                updateImeAdjustmentLocked(task, state);
+                applyMomentStateLocked(task, state, true /* allowSurfaceHandle */);
+            });
+        }
+    }
+
     void setDefaultScale(float scale) {
         synchronized (mService.mGlobalLock) {
             mDefaultScale = clampScale(scale);
@@ -1906,7 +1928,7 @@ final class MomentController {
                 getMomentSafeBoundsLocked(task, safe);
                 final int gap = Math.round(8 * getDensityLocked(task));
                 offset = Math.min(0, ime.getFrame().top - gap - base.bottom);
-                offset = Math.max(offset, Math.min(0, safe.top - base.top));
+                offset = Math.max(offset, Math.min(0, safe.top + topGripInset(task) - base.top));
             }
         }
         state.getImeMotion(() -> {
@@ -1995,42 +2017,46 @@ final class MomentController {
             state.enterCompact(restoreScale > MIN_SCALE + COMPACT_EPSILON
                     ? clampScaleLocked(task, state, restoreScale)
                     : getDefaultScaleForDisplayLocked(task, state));
-            final float endScale = getCompactScaleLocked(task, state);
-            state.setCompactScale(endScale);
-            final Rect safe = new Rect();
-            getMomentSafeBoundsLocked(task, safe);
-            final Rect crop = state.getContentCrop();
-            startTaskTransformAnimationLocked(task, state, endScale,
-                    safe.right - crop.width() * endScale / 2f,
-                    safe.top + 32 * getDensityLocked(task)
-                            + crop.height() * endScale / 2f,
-                    1f, MomentGeometry.getCornerRadius(getDensityLocked(task)) * endScale,
-                    1f, MomentMotion.DEFAULT_SPATIAL, ANIMATION_ENTER_COMPACT);
+            animateToCompactLocked(task, state);
         }
     }
 
-    void enterMomentCompact(Task task) {
+    void minimizeMomentTaskToTopRight(int taskId) {
         synchronized (mService.mGlobalLock) {
-            if (task == null || task.getWindowingMode() != WINDOWING_MODE_MOMENT) {
+            // A delayed menu click must never restore a detached task from Recents.
+            final Task task = mService.mRoot.anyTaskForId(taskId,
+                    RootWindowContainer.MATCH_ATTACHED_TASK_ONLY);
+            if (!shouldAttachInteractionWindowLocked(task)
+                    || mLayoutSnapshots.containsKey(taskId)) {
                 return;
             }
-            final MomentTaskSurfaceState state = getOrCreateStateLocked(task);
-            if (state.isMomentCompact() || state.isOpening() || state.isClosing()
-                    || state.isTransformAnimating()) {
+            final MomentTaskSurfaceState state = mStates.get(taskId);
+            if (state == null || state.isMomentCompact() || state.isTransformAnimating()) {
                 return;
             }
-            final float endScale = getCompactScaleLocked(task, state);
-            final Rect safe = new Rect();
-            getMomentSafeBoundsLocked(task, safe);
-            final Rect crop = state.getContentCrop();
-            startTaskTransformAnimationLocked(task, state, endScale,
-                    safe.right - crop.width() * endScale / 2f,
-                    safe.top + 32 * getDensityLocked(task) + crop.height() * endScale / 2f, 1f,
-                    MomentGeometry.getCornerRadius(getDensityLocked(task)) * endScale,
-                    1f,
-                    MomentMotion.DEFAULT_SPATIAL,
-                    ANIMATION_ENTER_COMPACT);
+            // Begin at the displayed position even if the keyboard has lifted the window.
+            state.beginInteraction();
+            state.resetImeUserPosition();
+            animateToCompactLocked(task, state);
+            // The exposure calculation places the incoming card above the existing ones.
+            task.moveToFront("moment-compact");
         }
+    }
+
+    private void animateToCompactLocked(Task task, MomentTaskSurfaceState state) {
+        final float endScale = getCompactScaleLocked(task, state);
+        // Resize has already saved its pre-drag scale. Menu entry saves the current scale
+        // when ANIMATION_ENTER_COMPACT finishes and resolves overlap with other Compacts.
+        if (state.isMomentCompact()) state.setCompactScale(endScale);
+        final Rect safe = new Rect();
+        getMomentSafeBoundsLocked(task, safe);
+        final Rect crop = state.getContentCrop();
+        final float density = getDensityLocked(task);
+        startTaskTransformAnimationLocked(task, state, endScale,
+                safe.right - crop.width() * endScale / 2f,
+                safe.top + 32 * density + crop.height() * endScale / 2f,
+                1f, MomentGeometry.getCornerRadius(density) * endScale,
+                1f, MomentMotion.DEFAULT_SPATIAL, ANIMATION_ENTER_COMPACT);
     }
 
     Rect moveMomentCompactTask(Task task, float centerX, float centerY, float magnetProgress,
@@ -2708,6 +2734,13 @@ final class MomentController {
         }
     }
 
+    boolean isHandleTapEnabled(Task task, boolean doubleTap) {
+        final String key = doubleTap ? Settings.Secure.MOMENT_HANDLE_DOUBLE_TAP_ENABLED
+                : Settings.Secure.MOMENT_HANDLE_SINGLE_TAP_ENABLED;
+        return Settings.Secure.getIntForUser(mService.mContext.getContentResolver(), key, 0,
+                resolveSettingsUserId(task.mUserId)) == 1;
+    }
+
     void performMomentBack(Task task) {
         final int displayId;
         final int targetUid;
@@ -2930,14 +2963,20 @@ final class MomentController {
         return Math.max(COMPACT_MIN_SCALE, Math.min(maxScale, bounded));
     }
 
+    private int topGripInset(Task task) {
+        return mLegacyGestures ? 0 : Math.round(MomentGeometry.TOP_GRIP_HEIGHT_DP
+                * getDensityLocked(task));
+    }
+
     private float calculateMomentMaxScaleLocked(Task task) {
         final Rect safeBounds = new Rect();
         getMomentSafeBoundsLocked(task, safeBounds);
         final MomentTaskSurfaceState state = getStateLocked(task);
         final Rect content = state != null ? state.getContentCrop() : task.getBounds();
         final float density = getDensityLocked(task);
-        final float availableHeight = Math.max(1f, safeBounds.height()
-                - HANDLE_AREA_HEIGHT_DP * density);
+        final float reservedHeight = mLegacyGestures ? HANDLE_AREA_HEIGHT_DP * density
+                : topGripInset(task) + MomentGeometry.BOTTOM_SWIPE_SPACE_DP * density;
+        final float availableHeight = Math.max(1f, safeBounds.height() - reservedHeight);
         return Math.max(MIN_SCALE, Math.min(MAX_SCALE,
                 Math.min((float) safeBounds.width() / Math.max(1, content.width()),
                         availableHeight / Math.max(1, content.height()))));
@@ -2972,7 +3011,14 @@ final class MomentController {
         final float maxCenterX;
         final float minCenterY;
         final float maxCenterY;
-        if (landscape) {
+        if (!mLegacyGestures) {
+            // Keep the grip, all three menu actions and enough downward travel on screen.
+            minCenterX = safeBounds.left + halfWidth;
+            maxCenterX = safeBounds.right - halfWidth;
+            minCenterY = safeBounds.top + topGripInset(task) + halfHeight;
+            maxCenterY = Math.max(minCenterY, safeBounds.bottom
+                    - MomentGeometry.BOTTOM_SWIPE_SPACE_DP * density - halfHeight);
+        } else if (landscape) {
             minCenterX = safeBounds.left + halfWidth;
             maxCenterX = safeBounds.right - halfWidth;
             minCenterY = safeBounds.top + halfHeight;
@@ -3778,7 +3824,7 @@ final class MomentController {
             handleWindow = new MomentHandleWindow(mService, task, state.getHandleSurfaces());
             mHandleWindows.put(task.mTaskId, handleWindow);
         }
-        handleWindow.showOrUpdate(handleBounds, state.isMomentCompact(),
+        handleWindow.showOrUpdate(handleBounds, state.isMomentCompact(), mLegacyGestures,
                 state.isTransformAnimating() || mLayoutSnapshots.containsKey(task.mTaskId));
     }
 
