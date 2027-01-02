@@ -225,6 +225,7 @@ public class KeyguardIndicationController {
     protected int mChargingSpeed;
     protected boolean mPowerCharged;
     protected int mChargingStatus;
+    private String mOemChargingLabel;
 
     /** Whether the battery defender is triggered. */
     private boolean mBatteryDefender;
@@ -1283,6 +1284,18 @@ public class KeyguardIndicationController {
         }
 
         final boolean hasChargingTime = mChargingTimeRemaining > 0;
+        if (!TextUtils.isEmpty(mOemChargingLabel) && mPowerPluggedIn) {
+            if (hasChargingTime) {
+                String chargingTimeFormatted = Formatter.formatShortElapsedTimeRoundingUpToMinutes(
+                        mContext, mChargingTimeRemaining);
+                return mContext.getResources().getString(
+                        R.string.keyguard_indication_charging_time_oem,
+                        chargingTimeFormatted, percentage, mOemChargingLabel);
+            }
+            return mContext.getResources().getString(
+                    R.string.keyguard_plugged_in_charging_oem, percentage, mOemChargingLabel);
+        }
+
         int chargingId;
         if (mPowerPluggedInWired) {
             switch (mChargingSpeed) {
@@ -1470,6 +1483,7 @@ public class KeyguardIndicationController {
             mChargingWattage = status.maxChargingWattage;
             mChargingSpeed = status.getChargingSpeed(mContext);
             mChargingStatus = status.chargingStatus;
+            mOemChargingLabel = status.oemChargingLabel;
             mBatteryLevel = status.level;
             mBatteryPresent = status.present;
             mBatteryDefender = isBatteryDefender(status);

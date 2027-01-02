@@ -265,6 +265,11 @@ public class Utils {
         String statusString = res.getString(R.string.battery_info_status_unknown);
         final BatteryStatus batteryStatus = new BatteryStatus(batteryChangedIntent);
 
+        if (status == BatteryManager.BATTERY_STATUS_CHARGING
+                && batteryStatus.oemChargingLabel != null) {
+            return batteryStatus.oemChargingLabel;
+        }
+
         if (batteryStatus.isCharged()) {
             statusString =
                     res.getString(

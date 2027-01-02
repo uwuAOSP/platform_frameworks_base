@@ -310,6 +310,11 @@ public final class BatteryService extends SystemService {
 
     private boolean mOemFastCharging;
     private boolean mLastOemFastCharging;
+    private final OemChargingProfile mOemChargingProfile;
+    private int mOemChargingTier;
+    private String mOemChargingLabel;
+    private int mLastOemChargingTier;
+    private String mLastOemChargingLabel;
 
     private long mDischargeStartTime;
     private int mDischargeStartLevel;
@@ -481,6 +486,7 @@ public final class BatteryService extends SystemService {
                 com.android.internal.R.bool.config_shutdownIfNoPower);
         sSystemUiPackage = mContext.getResources().getString(
                 com.android.internal.R.string.config_systemUi);
+        mOemChargingProfile = new OemChargingProfile(context);
 
         mBatteryLevelsEventQueue = new ArrayDeque<>();
         mMetricsLogger = new MetricsLogger();
@@ -810,7 +816,11 @@ public final class BatteryService extends SystemService {
 
         shutdownIfNoPowerLocked();
         shutdownIfOverTempLocked();
-        mOemFastCharging = isOemFastCharging();
+        OemChargingProfile.Result oemResult = mPlugType != BATTERY_PLUGGED_NONE
+                ? mOemChargingProfile.evaluate(mHealthInfo) : null;
+        mOemChargingTier = oemResult != null ? oemResult.tier : 0;
+        mOemChargingLabel = oemResult != null ? oemResult.label : null;
+        mOemFastCharging = oemResult != null ? oemResult.fast : isOemFastCharging();
 
         translatedChargingPolicy = translateHalChargingPolicy(mHealthInfo.chargingPolicy);
 
@@ -836,7 +846,9 @@ public final class BatteryService extends SystemService {
                 || mHealthInfo.batteryFullChargeUah != mLastBroadcastBatteryFullCharge
                 || mHealthInfo.batteryFullChargeDesignCapacityUah !=
                         mLastBroadcastBatteryFullChargeDesign
-                || mOemFastCharging != mLastOemFastCharging)) {
+                || mOemFastCharging != mLastOemFastCharging
+                || mOemChargingTier != mLastOemChargingTier
+                || !Objects.equals(mOemChargingLabel, mLastOemChargingLabel))) {
 
             if (mPlugType != mLastBroadcastPlugType) {
                 if (mLastBroadcastPlugType == BATTERY_PLUGGED_NONE) {
@@ -1030,6 +1042,8 @@ public final class BatteryService extends SystemService {
                 mLastBroadcastBatteryFullChargeDesign =
                         mHealthInfo.batteryFullChargeDesignCapacityUah;
                 mLastOemFastCharging = mOemFastCharging;
+                mLastOemChargingTier = mOemChargingTier;
+                mLastOemChargingLabel = mOemChargingLabel;
             }
         }
     }
@@ -1070,10 +1084,14 @@ public final class BatteryService extends SystemService {
                 BatteryManager.EXTRA_DESIGN_CAPACITY,
                 mHealthInfo.batteryFullChargeDesignCapacityUah);
         intent.putExtra(BatteryManager.EXTRA_OEM_FAST_CHARGING, mOemFastCharging);
+        intent.putExtra(BatteryManager.EXTRA_OEM_CHARGING_TIER, mOemChargingTier);
+        intent.putExtra(BatteryManager.EXTRA_OEM_CHARGING_LABEL, mOemChargingLabel);
         if (DEBUG) {
             Slog.d(TAG, "Sending ACTION_BATTERY_CHANGED. scale:" + BATTERY_SCALE
                     + ", info:" + mHealthInfo.toString()
-                    + ", mOemFastCharging:" + mOemFastCharging);
+                    + ", mOemFastCharging:" + mOemFastCharging
+                    + ", mOemChargingTier:" + mOemChargingTier
+                    + ", mOemChargingLabel:" + mOemChargingLabel);
         }
 
         mHandler.removeMessages(MSG_BROADCAST_BATTERY_CHANGED);
@@ -1718,6 +1736,9 @@ public final class BatteryService extends SystemService {
                 pw.println("  Capacity level: " + mHealthInfo.batteryCapacityLevel);
                 pw.println("  Maximum capacity: " + mHealthInfo.batteryFullChargeUah);
                 pw.println("  Design capacity: " + mHealthInfo.batteryFullChargeDesignCapacityUah);
+                pw.println("  OEM fast charging: " + mOemFastCharging);
+                pw.println("  OEM charging tier: " + mOemChargingTier);
+                pw.println("  OEM charging label: " + mOemChargingLabel);
             } else {
                 Shell shell = new Shell();
                 shell.exec(mBinderService, null, fd, null, args, null, new ResultReceiver(null));

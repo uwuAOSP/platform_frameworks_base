@@ -1780,6 +1780,7 @@
   <java-symbol type="raw" name="color_fade_frag" />
   <java-symbol type="raw" name="loaderror" />
   <java-symbol type="raw" name="nodomain" />
+  <java-symbol type="raw" name="oem_charge" />
 
   <java-symbol type="style" name="Animation.DropDownUp" />
   <java-symbol type="style" name="Animation.DropDownDown" />
@@ -6630,4 +6631,6 @@
   <!-- Disable the Video Capability over IWLAN when Wi-Fi Calling is turned off  -->
   <java-symbol type="bool" name="config_disable_video_capability_when_wfc_off" />
   <java-symbol type="string" name="moment_launch_disabled" />
+  <java-symbol type="array" name="oem_charge_display" />
+  <java-symbol type="array" name="oem_charge_sources" />
   </resources>

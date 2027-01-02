@@ -26,6 +26,8 @@ import static android.os.BatteryManager.EXTRA_CHARGING_STATUS;
 import static android.os.BatteryManager.EXTRA_HEALTH;
 import static android.os.BatteryManager.EXTRA_MAX_CHARGING_CURRENT;
 import static android.os.BatteryManager.EXTRA_MAX_CHARGING_VOLTAGE;
+import static android.os.BatteryManager.EXTRA_OEM_CHARGING_LABEL;
+import static android.os.BatteryManager.EXTRA_OEM_CHARGING_TIER;
 import static android.os.BatteryManager.EXTRA_PLUGGED;
 import static android.os.BatteryManager.EXTRA_PRESENT;
 import static android.os.BatteryManager.EXTRA_OEM_FAST_CHARGING;
@@ -65,6 +67,8 @@ public class BatteryStatus {
     public final boolean present;
     public final Optional<Boolean> incompatibleCharger;
     public final boolean oemFastCharging;
+    public final int oemChargingTier;
+    public final String oemChargingLabel;
 
     public static BatteryStatus create(Context context, boolean incompatibleCharger) {
         final Intent batteryChangedIntent = BatteryUtils.getBatteryIntent(context);
@@ -74,6 +78,13 @@ public class BatteryStatus {
 
     public BatteryStatus(int status, int level, int plugged, int chargingStatus,
             int maxChargingWattage, boolean present, boolean oemFastCharging) {
+        this(status, level, plugged, chargingStatus, maxChargingWattage, present,
+                oemFastCharging, 0, null);
+    }
+
+    public BatteryStatus(int status, int level, int plugged, int chargingStatus,
+            int maxChargingWattage, boolean present, boolean oemFastCharging,
+            int oemChargingTier, String oemChargingLabel) {
         this.status = status;
         this.level = level;
         this.plugged = plugged;
@@ -83,6 +94,8 @@ public class BatteryStatus {
         this.incompatibleCharger = Optional.empty();
         this.health = BATTERY_HEALTH_UNKNOWN;
         this.oemFastCharging = oemFastCharging;
+        this.oemChargingTier = oemChargingTier;
+        this.oemChargingLabel = oemChargingLabel;
     }
 
 
@@ -104,6 +117,8 @@ public class BatteryStatus {
         present = batteryChangedIntent.getBooleanExtra(EXTRA_PRESENT, true);
         this.incompatibleCharger = incompatibleCharger;
         oemFastCharging = batteryChangedIntent.getBooleanExtra(EXTRA_OEM_FAST_CHARGING, false);
+        oemChargingTier = batteryChangedIntent.getIntExtra(EXTRA_OEM_CHARGING_TIER, 0);
+        oemChargingLabel = batteryChangedIntent.getStringExtra(EXTRA_OEM_CHARGING_LABEL);
 
         maxChargingWattage = calculateMaxChargingMicroWatt(batteryChangedIntent);
     }
@@ -162,6 +177,7 @@ public class BatteryStatus {
     /** Return current charging speed is fast, slow or normal. */
     public final int getChargingSpeed(Context context) {
         if (oemFastCharging) return CHARGING_FAST;
+        if (oemChargingTier != 0) return CHARGING_SLOWLY;
         final int slowThreshold = context.getResources().getInteger(
                 R.integer.config_chargingSlowlyThreshold);
         final int fastThreshold = context.getResources().getInteger(

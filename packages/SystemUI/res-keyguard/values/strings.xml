@@ -61,6 +61,9 @@
          is not fully charged, and it's plugged into a slow charger, say that it's charging slowly.  -->
     <string name="keyguard_plugged_in_charging_slowly"><xliff:g id="percentage">%s</xliff:g> • Charging slowly</string>
 
+    <!-- Custom OEM charging tier label from oem_charge.conf. -->
+    <string name="keyguard_plugged_in_charging_oem"><xliff:g id="percentage">%1$s</xliff:g> • <xliff:g id="charging_label">%2$s</xliff:g></string>
+
     <!-- When the lock screen is showing and the phone plugged in, and the defend mode is triggered, say that charging is temporarily limited.  -->
     <string name="keyguard_plugged_in_charging_limited"><xliff:g id="percentage">%s</xliff:g> • Charging on hold to protect battery</string>
 

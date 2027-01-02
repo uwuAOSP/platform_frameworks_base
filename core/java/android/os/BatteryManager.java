@@ -175,6 +175,22 @@ public class BatteryManager {
 
     /**
      * Extra for {@link android.content.Intent#ACTION_BATTERY_CHANGED}:
+     * Int value of the matched OEM charging tier index, or 0 if none.
+     * @hide
+     */
+    public static final String EXTRA_OEM_CHARGING_TIER =
+            "android.os.extra.OEM_CHARGING_TIER";
+
+    /**
+     * Extra for {@link android.content.Intent#ACTION_BATTERY_CHANGED}:
+     * Custom display label for the matched OEM charging tier (e.g. "100W").
+     * @hide
+     */
+    public static final String EXTRA_OEM_CHARGING_LABEL =
+            "android.os.extra.OEM_CHARGING_LABEL";
+
+    /**
+     * Extra for {@link android.content.Intent#ACTION_BATTERY_CHANGED}:
      * Int value representing the estimated battery full charge capacity in microampere-hours.
      * @hide
      */

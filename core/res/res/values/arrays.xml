@@ -285,4 +285,13 @@
     <string-array name="keyguard_accessibility_targets_blocklist" translatable="false">
       <item>com.android.server.accessibility/HearingAids</item>
     </string-array>
+    <!-- OEM charging tier display name mappings: "tier_name=display label".
+         Empty by default; devices provide mappings via RRO. -->
+    <string-array name="oem_charge_display">
+    </string-array>
+
+    <!-- OEM charging source name mappings: "short_name=sysfs_path_or_@virtual".
+         Empty by default; devices provide mappings via RRO. -->
+    <string-array name="oem_charge_sources">
+    </string-array>
 </resources>
