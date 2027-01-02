@@ -24,8 +24,10 @@ import static android.view.WindowManager.LayoutParams.PRIVATE_FLAG_TRUSTED_OVERL
 import static android.view.WindowManager.LayoutParams.TYPE_NAVIGATION_BAR_PANEL;
 
 
+import android.app.ActivityManager;
 import android.app.ActivityThread;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
@@ -38,6 +40,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.SurfaceControl;
 import android.view.VelocityTracker;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
@@ -172,7 +175,8 @@ final class MomentHandleWindow {
                 action, mExternalX, mExternalY, 0);
     }
 
-    void showOrUpdate(Rect momentBounds, boolean compact, boolean interactionBlocked) {
+    void showOrUpdate(Rect momentBounds, boolean compact, boolean legacyGestures,
+            boolean interactionBlocked) {
         if (mDestroyed) {
             return;
         }
@@ -184,6 +188,7 @@ final class MomentHandleWindow {
             if (mView == null) {
                 mView = new HandleView(mContext.createWindowContext(TYPE_NAVIGATION_BAR_PANEL, null));
             }
+            mView.setLegacyGestures(legacyGestures);
             mView.setMomentBounds(bounds, compact, interactionBlocked);
             if (!mAdded) {
                 addWindow();
@@ -238,6 +243,10 @@ final class MomentHandleWindow {
                 | LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         mLayoutParams.privateFlags = PRIVATE_FLAG_TRUSTED_OVERLAY
                 | LayoutParams.PRIVATE_FLAG_NO_MOVE_ANIMATION;
+        if (ActivityManager.isHighEndGfx()) {
+            mLayoutParams.flags |= LayoutParams.FLAG_HARDWARE_ACCELERATED;
+            mLayoutParams.renderingHints |= LayoutParams.RENDERING_HINT_FORCE_HARDWARE_ACCELERATED;
+        }
         mLayoutParams.setFitInsetsTypes(0);
         mLayoutParams.gravity = Gravity.LEFT | Gravity.TOP;
         updateWindowLayout(mView.getMomentBounds());
@@ -299,7 +308,7 @@ final class MomentHandleWindow {
         }
         final int touchHeight = dpToPx(HANDLE_TOUCH_HEIGHT_DP);
         final int cornerInset = dpToPx(CORNER_TOUCH_SIZE_DP) / 2;
-        final int topInset = cornerInset;
+        final int topInset = mView != null ? mView.getTaskTop() : cornerInset;
         final int windowWidth = momentBounds.width() + cornerInset * 2;
         mLayoutParams.x = momentBounds.centerX() - windowWidth / 2;
         mLayoutParams.y = momentBounds.top - topInset;
@@ -346,11 +355,71 @@ final class MomentHandleWindow {
         return (int) (dp * mContext.getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    /** Small visible grip with a wider, transparent drag target above the task. */
+    private final class GripView extends View {
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int mBackgroundColor;
+        private int mDotColor;
+
+        GripView(Context context) {
+            super(context);
+            updateAppearance();
+        }
+
+        private void updateAppearance() {
+            final boolean night = getResources().getConfiguration().isNightModeActive();
+            mBackgroundColor = getContext().getColor(night
+                    ? android.R.color.system_surface_container_high_dark
+                    : android.R.color.system_surface_container_high_light);
+            mDotColor = getContext().getColor(night
+                    ? android.R.color.system_on_surface_dark : android.R.color.system_on_surface_light);
+            setContentDescription(getContext().getText(
+                    com.android.internal.R.string.moment_window_actions));
+            invalidate();
+        }
+
+        @Override
+        protected void onConfigurationChanged(Configuration configuration) {
+            super.onConfigurationChanged(configuration);
+            updateAppearance();
+        }
+
+        @Override
+        protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            final float density = getResources().getDisplayMetrics().density;
+            final float x = getWidth() / 2f;
+            final float y = getHeight() / 2f;
+            final float halfWidth = Math.min(x, (isPressed() ? 23 : 20) * density);
+            final float radius = 8 * density;
+            mPaint.setColor(mBackgroundColor);
+            mPaint.setAlpha(isPressed() ? 255 : 232);
+            canvas.drawRoundRect(x - halfWidth, y - radius, x + halfWidth, y + radius,
+                    radius, radius, mPaint);
+            mPaint.setColor(mDotColor);
+            for (int i = -1; i <= 1; i++) {
+                canvas.drawCircle(x + i * 7 * density, y, 1.8f * density, mPaint);
+            }
+        }
+    }
+
     private final class HandleView extends FrameLayout
             implements ViewTreeObserver.OnComputeInternalInsetsListener {
 
         private final Rect mMomentBounds = new Rect();
         private final Region mHitTestRegion = new Region();
+        private final Rect mGripBounds = new Rect();
+        private final Rect mBarBounds = new Rect();
+        private final GripView mGrip;
+        private MomentActionBar mActionBar;
+        private boolean mLegacyGestures;
+        private boolean mTouchingGrip;
+        private boolean mSwipeVibrated;
         private final Paint mStashPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private com.android.internal.dynamicanimation.animation.SpringAnimation mStashAnimator;
         private boolean mStashVisible;
@@ -362,7 +431,6 @@ final class MomentHandleWindow {
         private final VibrationAttributes mVibrationAttributes =
                 VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH);
 
-        private boolean mCloseTriggered;
         private boolean mDragging;
         private boolean mResizing;
         private boolean mResizeUsingHorizontalAxis;
@@ -394,11 +462,10 @@ final class MomentHandleWindow {
 
         private final Runnable mSingleTapRunnable = this::performPendingBack;
         private final Runnable mLongPressRunnable = () -> {
-            if (mDestroyed || mCompact || mInteractionBlocked || mDragging || mResizing
-                    || mCloseTriggered) {
+            if (!mLegacyGestures || mDestroyed || mCompact || mInteractionBlocked
+                    || mDragging || mResizing || mActivePointerId == MotionEvent.INVALID_POINTER_ID) {
                 return;
             }
-            mCloseTriggered = true;
             cancelNonCompactGesture();
             mController.closeMomentTask(mTask.mTaskId);
         };
@@ -406,11 +473,15 @@ final class MomentHandleWindow {
         HandleView(Context context) {
             super(context);
             setClipChildren(false);
+            setMotionEventSplittingEnabled(false);
+            mGrip = new GripView(context);
+            mGrip.setOnClickListener(v -> toggleActionBar());
+            addView(mGrip, new FrameLayout.LayoutParams(dpToPx(64),
+                    dpToPx(MomentGeometry.TOP_GRIP_HEIGHT_DP), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
             final ViewConfiguration configuration = ViewConfiguration.get(context);
             mTouchSlop = configuration.getScaledTouchSlop();
             mHandleGesture = new MomentHandleGesture(getResources().getDisplayMetrics().density,
-                    configuration.getScaledDoubleTapSlop(), DOUBLE_TAP_TIMEOUT_MS,
-                    MomentController.TEST_FEATURES_ENABLED);
+                    configuration.getScaledDoubleTapSlop(), DOUBLE_TAP_TIMEOUT_MS);
             mMaximumFlingVelocity = configuration.getScaledMaximumFlingVelocity();
             mVibrator = context.getSystemService(Vibrator.class);
             mCompactMotion = new MomentCompactMotionRunner(this::applyCompactMotion);
@@ -430,11 +501,19 @@ final class MomentHandleWindow {
 
         @Override
         protected void onDetachedFromWindow() {
+            hideActionBar(false);
             cancelNonCompactGesture();
             abortCompactInteraction();
             if (mStashAnimator != null) mStashAnimator.cancel();
             getViewTreeObserver().removeOnComputeInternalInsetsListener(this);
             super.onDetachedFromWindow();
+        }
+
+        void setLegacyGestures(boolean legacy) {
+            if (mLegacyGestures == legacy) return;
+            if (!mCompact) cancelNonCompactGesture();
+            hideActionBar(false);
+            mLegacyGestures = legacy;
         }
 
         void setMomentBounds(Rect bounds, boolean compact, boolean interactionBlocked) {
@@ -462,6 +541,16 @@ final class MomentHandleWindow {
             mMomentBounds.set(bounds);
             mCompact = compact;
             mInteractionBlocked = interactionBlocked;
+            if (canShowGrip()) {
+                mGrip.setVisibility(VISIBLE);
+                // Keep the entire 40dp resize targets at both upper corners.
+                mGrip.getLayoutParams().width = Math.max(1, Math.min(dpToPx(64),
+                        bounds.width() - dpToPx(CORNER_TOUCH_SIZE_DP)));
+                if (isBarOpen()) positionActionBar();
+            } else {
+                mGrip.setVisibility(GONE);
+                hideActionBar(false);
+            }
             mCompactStashedSide = mController.getMomentCompactStashedSide(mTask);
             final boolean stashVisible = !getStashHandleBounds(bounds).isEmpty();
             if (stashVisible != mStashVisible) {
@@ -495,9 +584,105 @@ final class MomentHandleWindow {
             return new Rect(mMomentBounds);
         }
 
+        private boolean canShowGrip() {
+            return !mLegacyGestures && !mCompact && !mInteractionBlocked && !mDestroyed;
+        }
+
+        private boolean isBarOpen() {
+            return mActionBar != null && mActionBar.isOpen();
+        }
+
+        private void toggleActionBar() {
+            if (!canShowGrip() || !isAttachedToWindow()) return;
+            if (isBarOpen()) {
+                hideActionBar(true);
+                return;
+            }
+            if (mActionBar == null) {
+                mActionBar = new MomentActionBar(getContext(),
+                        menuAction(mController::closeMomentTask),
+                        menuAction(mController::expandMomentTaskAnimated),
+                        menuAction(mController::minimizeMomentTaskToTopRight));
+                addView(mActionBar, new FrameLayout.LayoutParams(0, 0,
+                        Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+            }
+            positionActionBar();
+            mActionBar.setOpen(true, true);
+            requestLayout();
+        }
+
+        private void positionActionBar() {
+            final FrameLayout.LayoutParams lp =
+                    (FrameLayout.LayoutParams) mActionBar.getLayoutParams();
+            final int padding = dpToPx(6);
+            lp.width = Math.max(1, Math.min(dpToPx(156), mMomentBounds.width() - 2 * padding));
+            final int inset = mMomentBounds.width() - lp.width < dpToPx(CORNER_TOUCH_SIZE_DP)
+                    ? dpToPx(CORNER_TOUCH_SIZE_DP) / 2 : padding;
+            lp.topMargin = getTaskTop() + inset;
+            lp.height = Math.max(1, Math.min(dpToPx(48), mMomentBounds.height() - 2 * inset));
+        }
+
+        private Runnable menuAction(java.util.function.IntConsumer action) {
+            return () -> {
+                if (!canShowGrip() || !isBarOpen() || !isAttachedToWindow()) return;
+                hideActionBar(false);
+                action.accept(mTask.mTaskId);
+            };
+        }
+
+        private void hideActionBar(boolean animate) {
+            if (mActionBar == null) return;
+            final boolean wasOpen = mActionBar.isOpen();
+            mActionBar.setOpen(false, animate);
+            if (wasOpen) requestLayout();
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            mGripBounds.set(mGrip.getLeft(), mGrip.getTop(), mGrip.getRight(), mGrip.getBottom());
+            if (isBarOpen()) {
+                mBarBounds.set(mActionBar.getLeft(), mActionBar.getTop(),
+                        mActionBar.getRight(), mActionBar.getBottom());
+            } else {
+                mBarBounds.setEmpty();
+            }
+        }
+
+        private boolean hitsGrip(MotionEvent event) {
+            return canShowGrip() && mGripBounds.contains((int) event.getX(), (int) event.getY());
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                // FLAG_NOT_TOUCH_MODAL lets the original touch continue to the app below.
+                hideActionBar(true);
+                return false;
+            }
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && isBarOpen()
+                    && !hitsGrip(event)
+                    && !mBarBounds.contains((int) event.getX(), (int) event.getY())) {
+                hideActionBar(true);
+            }
+            return super.dispatchTouchEvent(event);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent event) {
+            // The parent keeps raw pointer coordinates and owns the entire drag stream.
+            return (event.getActionMasked() == MotionEvent.ACTION_DOWN && hitsGrip(event))
+                    || super.onInterceptTouchEvent(event);
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             if (mDestroyed) return false;
+            // Ignore the remainder of a stream canceled by a style or window state change.
+            if (event.getActionMasked() != MotionEvent.ACTION_DOWN
+                    && mActivePointerId == MotionEvent.INVALID_POINTER_ID) {
+                return true;
+            }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     updateTouchableRegion(mHitTestRegion);
@@ -507,6 +692,11 @@ final class MomentHandleWindow {
                     if (mInteractionBlocked || mCompactDismissing) {
                         return true;
                     }
+                    if (isBarOpen()
+                            && mBarBounds.contains((int) event.getX(), (int) event.getY())) {
+                        // A gap between buttons must never start a swipe on the lower bar.
+                        return true;
+                    }
                     mDownRawX = (int) event.getRawX();
                     mDownRawY = (int) event.getRawY();
                     mActivePointerId = event.getPointerId(0);
@@ -514,7 +704,8 @@ final class MomentHandleWindow {
                     mStartCenterY = mMomentBounds.centerY();
                     mStartMomentBounds.set(mMomentBounds);
                     mDragMotion.begin(mMomentBounds.exactCenterX(), mMomentBounds.exactCenterY());
-                    mCloseTriggered = false;
+                    mTouchingGrip = hitsGrip(event);
+                    mSwipeVibrated = false;
                     mDragging = false;
                     mResizing = false;
                     mCompactMagnetized = false;
@@ -531,17 +722,21 @@ final class MomentHandleWindow {
                         mHandleGesture.cancel();
                         return true;
                     }
-                    mHandleGesture.onDown(event.getEventTime(), mDownRawX, mDownRawY);
-                    mHandleSurfaces.animateBottomPress(true);
-                    obtainCompactVelocityTracker();
-                    addCompactVelocityMovement(event);
-                    postDelayed(mLongPressRunnable, LONG_PRESS_TIMEOUT_MS);
+                    if (mTouchingGrip) {
+                        mHandleGesture.cancel();
+                        mGrip.setPressed(true);
+                    } else {
+                        mHandleGesture.onDown(event.getEventTime(), mDownRawX, mDownRawY);
+                        mHandleSurfaces.animateBottomPress(true);
+                        if (mLegacyGestures) postDelayed(mLongPressRunnable, LONG_PRESS_TIMEOUT_MS);
+                    }
+                    if (mLegacyGestures || mTouchingGrip) {
+                        obtainCompactVelocityTracker();
+                        addCompactVelocityMovement(event);
+                    }
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     if (mInteractionBlocked) {
-                        return true;
-                    }
-                    if (mCloseTriggered) {
                         return true;
                     }
                     if (mCompact) {
@@ -558,17 +753,33 @@ final class MomentHandleWindow {
                     final int dx = (int) event.getRawX(pointerIndex) - mDownRawX;
                     final int dy = (int) event.getRawY(pointerIndex) - mDownRawY;
                     if (!mDragging && Math.hypot(dx, dy) > mTouchSlop) {
-                        mController.beginInteraction(mTask);
                         mDragging = true;
-                        mHandleGesture.onDragStart(dx, dy);
                         removeCallbacks(mLongPressRunnable);
+                        if (mLegacyGestures || mTouchingGrip) {
+                            hideActionBar(false);
+                            mHandleGesture.cancel();
+                            mController.beginInteraction(mTask);
+                        } else {
+                            mHandleGesture.onDragStart(dx, dy);
+                        }
                     }
                     if (mDragging) {
-                        mDragMotion.track(mStartCenterX + dx, mStartCenterY + dy);
+                        if (mLegacyGestures || mTouchingGrip) {
+                            mDragMotion.track(mStartCenterX + dx, mStartCenterY + dy);
+                        } else if (!mSwipeVibrated && mHandleGesture.swipeAction(dx, dy)
+                                != MomentHandleGesture.Action.NONE) {
+                            mSwipeVibrated = true;
+                            vibrate(VibrationEffect.EFFECT_TICK);
+                        }
                     }
                     return true;
                 case MotionEvent.ACTION_POINTER_DOWN:
                     if (!mCompact) {
+                        if (!mLegacyGestures && mResizeEdges == RESIZE_EDGE_NONE
+                                && !(mTouchingGrip && mDragging)) {
+                            cancelNonCompactGesture();
+                            return true;
+                        }
                         // Preserve pointer handoff for moving, but do not act on a multi-touch lift.
                         removeCallbacks(mLongPressRunnable);
                         mHandleGesture.cancel();
@@ -604,9 +815,6 @@ final class MomentHandleWindow {
                     if (mInteractionBlocked) {
                         return true;
                     }
-                    if (mCloseTriggered) {
-                        return true;
-                    }
                     removeCallbacks(mLongPressRunnable);
                     if (mCompact) {
                         addCompactVelocityMovement(event);
@@ -616,15 +824,13 @@ final class MomentHandleWindow {
                     if (mResizeEdges != RESIZE_EDGE_NONE) {
                         mController.finishMomentResize(mTask, mResizeStartScale);
                         resetResizeGesture();
+                        mActivePointerId = MotionEvent.INVALID_POINTER_ID;
                         return true;
                     }
                     finishHandleGesture(event);
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     if (mInteractionBlocked) {
-                        return true;
-                    }
-                    if (mCloseTriggered) {
                         return true;
                     }
                     removeCallbacks(mLongPressRunnable);
@@ -669,6 +875,10 @@ final class MomentHandleWindow {
                 return;
             }
             region.set(taskLeft, taskBottom, taskRight, taskBottom + touchHeight);
+            if (canShowGrip()) {
+                region.op(mGripBounds, Region.Op.UNION);
+                if (isBarOpen()) region.op(mBarBounds, Region.Op.UNION);
+            }
             region.op(taskLeft - cornerInset, taskTop - cornerInset,
                     taskLeft - cornerInset + cornerSize, taskTop - cornerInset + cornerSize,
                     Region.Op.UNION);
@@ -684,7 +894,8 @@ final class MomentHandleWindow {
         }
 
         private int getTaskTop() {
-            return dpToPx(CORNER_TOUCH_SIZE_DP) / 2;
+            return canShowGrip() ? dpToPx(MomentGeometry.TOP_GRIP_HEIGHT_DP)
+                    : dpToPx(CORNER_TOUCH_SIZE_DP) / 2;
         }
 
         private int getTaskLeft() {
@@ -811,7 +1022,7 @@ final class MomentHandleWindow {
         private void performPendingBack() {
             mHandleGesture.cancel();
             if (!mDestroyed && !mInteractionBlocked && !mCompact
-                    && mController.isHandleTapEnabled(mTask, false /* doubleTap */)) {
+                    && (mLegacyGestures || mController.isHandleTapEnabled(mTask, false))) {
                 mController.performMomentBack(mTask);
             }
         }
@@ -821,30 +1032,38 @@ final class MomentHandleWindow {
             final int y = (int) event.getRawY();
             final int dx = x - mDownRawX;
             final int dy = y - mDownRawY;
-            final MomentHandleGesture.Action action;
-            if (mDragging) {
+            final boolean moved = Math.hypot(dx, dy) > mTouchSlop;
+            final boolean clickGrip = mTouchingGrip && !mDragging && !moved;
+            MomentHandleGesture.Action action = MomentHandleGesture.Action.NONE;
+            if (mDragging && (mTouchingGrip || mLegacyGestures)) {
                 addCompactVelocityMovement(event);
                 computeCompactVelocity();
-                action = mHandleGesture.onDragEnd(event.getEventTime() - event.getDownTime(),
-                        dx, dy, mCompactVelocityX, mCompactVelocityY);
-                if (action == MomentHandleGesture.Action.NONE) {
-                    mDragMotion.release(mCompactVelocityX, mCompactVelocityY);
-                } else {
-                    // Let the task animation take over from the current visible bounds.
-                    mDragMotion.cancel();
-                }
-            } else if (Math.hypot(dx, dy) <= mTouchSlop) {
+                mDragMotion.release(mCompactVelocityX, mCompactVelocityY);
+            } else if (!mTouchingGrip && !mLegacyGestures && (mDragging || moved)) {
+                // A final, coalesced MOVE may first cross slop on UP. The release distance
+                // determines the result even after a pause or a reversal below the threshold.
+                if (!mDragging) mHandleGesture.onDragStart(dx, dy);
+                action = mHandleGesture.swipeAction(dx, dy);
+                mHandleGesture.cancel();
+            } else if (!mTouchingGrip && !moved && (mLegacyGestures
+                    || event.getEventTime() - event.getDownTime()
+                            < ViewConfiguration.getLongPressTimeout())) {
                 action = mHandleGesture.onTapUp(event.getEventTime(), x, y,
-                        mController.isHandleTapEnabled(mTask, false /* doubleTap */),
-                        mController.isHandleTapEnabled(mTask, true /* doubleTap */));
+                        mLegacyGestures || mController.isHandleTapEnabled(mTask, false),
+                        mLegacyGestures || mController.isHandleTapEnabled(mTask, true));
             } else {
                 mHandleGesture.cancel();
-                action = MomentHandleGesture.Action.NONE;
             }
             recycleCompactVelocityTracker();
-            mHandleSurfaces.animateBottomPress(false);
+            if (mTouchingGrip) {
+                mGrip.setPressed(false);
+            } else {
+                mHandleSurfaces.animateBottomPress(false);
+            }
+            mTouchingGrip = false;
             mDragging = false;
             mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+            if (clickGrip) mGrip.performClick();
             switch (action) {
                 case CLOSE -> mController.closeMomentTask(mTask.mTaskId);
                 case EXPAND -> mController.expandMomentTaskAnimated(mTask.mTaskId);
@@ -861,6 +1080,8 @@ final class MomentHandleWindow {
             removeCallbacks(mLongPressRunnable);
             recycleCompactVelocityTracker();
             mHandleSurfaces.animateBottomPress(false);
+            mGrip.setPressed(false);
+            mTouchingGrip = false;
             mDragging = false;
             mActivePointerId = MotionEvent.INVALID_POINTER_ID;
             resetResizeGesture();

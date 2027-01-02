@@ -27,6 +27,10 @@ final class MomentGeometry {
     static final int MAX_LOGICAL_SHORT_EDGE_DP = 412;
     static final int CORNER_RADIUS_DP = 28;
     static final int HANDLE_AREA_HEIGHT_DP = 18;
+    static final int TOP_GRIP_HEIGHT_DP = 32;
+    // Start at the center of the handle, cross the swipe threshold and leave a small margin.
+    static final int BOTTOM_SWIPE_SPACE_DP =
+            HANDLE_AREA_HEIGHT_DP / 2 + MomentHandleGesture.SWIPE_DISTANCE_DP + 8;
     static final int MIN_HANDLE_HEIGHT_DP = 2;
     static final int MAX_HANDLE_HEIGHT_DP = 5;
     static final float HANDLE_HEIGHT_WIDTH_RATIO = 0.015f;

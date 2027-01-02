@@ -13472,7 +13472,14 @@ public final class Settings {
                 "moment_arc_gesture_height";
 
         /**
-         * Whether tapping a floating Moment window's bottom handle goes back on test builds.
+         * Gesture style for floating Moment windows (0 for new, 1 for Legacy).
+         * @hide
+         */
+        @Readable
+        public static final String MOMENT_GESTURE_STYLE = "moment_gesture_style";
+
+        /**
+         * Whether tapping a floating Moment window's bottom handle goes back in the new style.
          * @hide
          */
         @Readable
@@ -13480,7 +13487,7 @@ public final class Settings {
                 "moment_handle_single_tap_enabled";
 
         /**
-         * Whether double tapping a floating Moment window's bottom handle expands it on test builds.
+         * Whether double tapping the bottom handle expands a Moment window in the new style.
          * @hide
          */
         @Readable

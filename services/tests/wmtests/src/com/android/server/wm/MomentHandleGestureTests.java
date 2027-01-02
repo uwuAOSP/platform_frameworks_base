@@ -19,26 +19,19 @@ import org.junit.Test;
 
 @SmallTest
 public class MomentHandleGestureTests {
-    private final MomentHandleGesture mGesture = new MomentHandleGesture(1f, 64, 300, true);
+    private final MomentHandleGesture mGesture = new MomentHandleGesture(1f, 64, 300);
 
     @Test
-    public void productionBuildKeepsFastDragsAndBothOriginalTaps() {
-        final MomentHandleGesture gesture = new MomentHandleGesture(1f, 64, 300, false);
-        gesture.onDown(0, 0, 0);
-        gesture.onDragStart(0, -16);
-        assertEquals(NONE, gesture.onDragEnd(100, 0, -140, 0, -1500));
-        gesture.onDown(300, 0, 0);
-        gesture.onDragStart(0, 16);
-        assertEquals(NONE, gesture.onDragEnd(100, 0, 140, 0, 1500));
-        gesture.onDown(500, 0, 0);
-        assertEquals(DEFER_BACK, gesture.onTapUp(530, 0, 0, true, true));
-        gesture.onDown(650, 0, 0);
-        assertEquals(EXPAND, gesture.onTapUp(680, 0, 0, true, true));
+    public void cancellationClearsPendingDoubleTapAcrossStyles() {
+        assertEquals(DEFER_BACK, tap(0, true, true));
+        mGesture.cancel();
+        assertEquals(DEFER_BACK, tap(100, true, true));
+        assertEquals(EXPAND, tap(200, true, true));
     }
 
     @Test
-    public void productionDoubleTapChecksBothReleaseTimeAndLocation() {
-        final MomentHandleGesture gesture = new MomentHandleGesture(1f, 64, 300, false);
+    public void doubleTapChecksBothReleaseTimeAndLocation() {
+        final MomentHandleGesture gesture = new MomentHandleGesture(1f, 64, 300);
         gesture.onDown(60, 0, 0);
         assertEquals(DEFER_BACK, gesture.onTapUp(100, 0, 0, true, true));
         gesture.onDown(360, 0, 0);
@@ -48,41 +41,43 @@ public class MomentHandleGestureTests {
     }
 
     @Test
-    public void fastVerticalReleaseClosesUpAndExpandsDown() {
-        assertEquals(CLOSE, drag(120, 8, -130, 50, -1500));
-        assertEquals(EXPAND, drag(140, -10, 140, -200, 1300));
+    public void distanceAloneDeterminesCloseAndExpand() {
+        assertEquals(CLOSE, drag(0, -32));
+        assertEquals(EXPAND, drag(0, 32));
+        assertEquals(CLOSE, drag(8, -130));
+        assertEquals(EXPAND, drag(-10, 140));
     }
 
     @Test
-    public void slowOrLongMoveKeepsWindowFloating() {
-        assertEquals(NONE, drag(220, 2, -105, 10, -410));
-        assertEquals(NONE, drag(520, 15, 200, 120, 1350));
-        assertEquals(NONE, drag(180, 5, -120, 0, 0));
+    public void canRetreatAfterCrossingThreshold() {
+        mGesture.onDown(0, 0, 0);
+        mGesture.onDragStart(1, -12);
+        assertEquals(CLOSE, mGesture.swipeAction(1, -65));
+        assertEquals(NONE, mGesture.swipeAction(1, -18));
+        assertEquals(NONE, mGesture.swipeAction(1, 80));
+        assertEquals(NONE, mGesture.onTapUp(500, 0, 0, true, true));
     }
 
     @Test
-    public void shortDiagonalAndReversedFlicksAreIgnored() {
-        assertEquals(NONE, drag(30, 0, -24, 0, -1300));
-        assertEquals(NONE, drag(100, 90, 105, 200, 1100));
-        assertEquals(NONE, drag(120, 15, -160, 1100, -1300));
-        assertEquals(NONE, drag(120, 10, -120, 0, 1300));
+    public void shortDiagonalAndHorizontalGesturesAreIgnored() {
+        assertEquals(NONE, drag(0, -31));
+        assertEquals(NONE, drag(0, 31));
+        assertEquals(NONE, drag(90, 105));
         mGesture.onDown(0, 0, 0);
         mGesture.onDragStart(22, 2);
-        assertEquals(NONE, mGesture.onDragEnd(180, 15, -140, 0, -1100));
+        assertEquals(NONE, mGesture.swipeAction(15, -140));
     }
 
     @Test
     public void thresholdsScaleWithDisplayDensity() {
-        final MomentHandleGesture gesture = new MomentHandleGesture(3.5f, 224, 300, true);
+        final MomentHandleGesture gesture = new MomentHandleGesture(3.5f, 224, 300);
         gesture.onDown(0, 0, 0);
         gesture.onDragStart(0, -50);
-        assertEquals(NONE, gesture.onDragEnd(100, 0, -100, 0, -4000));
+        assertEquals(NONE, gesture.swipeAction(0, -111));
+        assertEquals(CLOSE, gesture.swipeAction(0, -112));
         gesture.onDown(200, 0, 0);
         gesture.onDragStart(0, 50);
-        assertEquals(NONE, gesture.onDragEnd(160, 0, 280, 0, 1700));
-        gesture.onDown(400, 0, 0);
-        gesture.onDragStart(0, -50);
-        assertEquals(CLOSE, gesture.onDragEnd(130, 0, -410, 0, -3900));
+        assertEquals(EXPAND, gesture.swipeAction(0, 112));
     }
 
     @Test
@@ -122,7 +117,7 @@ public class MomentHandleGestureTests {
         assertEquals(DEFER_BACK, tap(0, true, true));
         mGesture.onDown(80, 0, 0);
         mGesture.onDragStart(1, 20);
-        assertEquals(NONE, mGesture.onDragEnd(60, 1, 25, 10, 150));
+        assertEquals(NONE, mGesture.swipeAction(1, 25));
         assertEquals(DEFER_BACK, tap(170, true, true));
     }
 
@@ -134,18 +129,18 @@ public class MomentHandleGestureTests {
         mGesture.onDown(110, 0, 0);
         mGesture.cancel();
         mGesture.onDragStart(0, 30);
-        assertEquals(NONE, mGesture.onDragEnd(120, 2, 115, 0, 1200));
+        assertEquals(NONE, mGesture.swipeAction(2, 115));
         mGesture.onDown(300, 0, 0);
         mGesture.onDragStart(0, -30);
         mGesture.cancel();
-        assertEquals(NONE, mGesture.onDragEnd(100, 0, -150, 0, -1300));
-        assertEquals(CLOSE, drag(160, 10, -170, 25, -1350));
+        assertEquals(NONE, mGesture.swipeAction(0, -150));
+        assertEquals(CLOSE, drag(10, -170));
     }
 
-    private MomentHandleGesture.Action drag(long duration, int dx, int dy, float vx, float vy) {
+    private MomentHandleGesture.Action drag(int dx, int dy) {
         mGesture.onDown(0, 0, 0);
         mGesture.onDragStart(0, Integer.signum(dy) * 16);
-        return mGesture.onDragEnd(duration, dx, dy, vx, vy);
+        return mGesture.swipeAction(dx, dy);
     }
 
     private MomentHandleGesture.Action tap(long downTime, boolean single, boolean doubleTap) {

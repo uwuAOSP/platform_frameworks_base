@@ -5,33 +5,26 @@
 
 package com.android.server.wm;
 
-/** Recognizes taps and short vertical flings on a regular Moment window's bottom handle. */
+/** Recognizes taps and distance-based swipes on a regular Moment window's bottom handle. */
 final class MomentHandleGesture {
     enum Action { NONE, BACK, DEFER_BACK, EXPAND, CLOSE }
 
-    private static final int MAX_FLING_DURATION_MS = 350;
-    private static final float MIN_DISTANCE_DP = 32f;
-    private static final float MIN_SPEED_DP_PER_SECOND = 900f;
+    static final int SWIPE_DISTANCE_DP = 32;
     private static final float VERTICAL_BIAS = 1.5f;
 
     private final float mMinDistance;
-    private final float mMinSpeed;
     private final int mDoubleTapSlop;
     private final long mDoubleTapTimeout;
-    private final boolean mFlingsEnabled;
     private long mLastTapUp = -1;
     private int mLastTapX;
     private int mLastTapY;
     private boolean mTapCandidate;
-    private int mFlingDirection;
+    private int mSwipeDirection;
 
-    MomentHandleGesture(float density, int doubleTapSlop, long doubleTapTimeout,
-            boolean flingsEnabled) {
-        mMinDistance = MIN_DISTANCE_DP * density;
-        mMinSpeed = MIN_SPEED_DP_PER_SECOND * density;
+    MomentHandleGesture(float density, int doubleTapSlop, long doubleTapTimeout) {
+        mMinDistance = Math.round(SWIPE_DISTANCE_DP * density);
         mDoubleTapSlop = doubleTapSlop;
         mDoubleTapTimeout = doubleTapTimeout;
-        mFlingsEnabled = flingsEnabled;
     }
 
     void onDown(long time, int x, int y) {
@@ -40,28 +33,24 @@ final class MomentHandleGesture {
             mLastTapUp = -1;
         }
         mTapCandidate = true;
-        mFlingDirection = 0;
+        mSwipeDirection = 0;
     }
 
     void onDragStart(int dx, int dy) {
-        // A horizontal drag or pointer handoff must not become a close at the end of a move.
-        if (mFlingsEnabled && mTapCandidate && Math.abs(dy) > Math.abs(dx)) {
-            mFlingDirection = Integer.signum(dy);
+        // Lock the initial direction. A horizontal move or a second finger must not close a task.
+        if (mTapCandidate && Math.abs(dy) > Math.abs(dx)) {
+            mSwipeDirection = Integer.signum(dy);
         }
         mTapCandidate = false;
         mLastTapUp = -1;
     }
 
-    Action onDragEnd(long duration, int dx, int dy, float velocityX, float velocityY) {
-        final int direction = mFlingDirection;
-        cancel();
-        if (direction == 0 || duration > MAX_FLING_DURATION_MS
-                || direction * dy < mMinDistance || direction * velocityY < mMinSpeed
-                || Math.abs(dy) < VERTICAL_BIAS * Math.abs(dx)
-                || Math.abs(velocityY) < VERTICAL_BIAS * Math.abs(velocityX)) {
+    Action swipeAction(int dx, int dy) {
+        if (mSwipeDirection == 0 || mSwipeDirection * dy < mMinDistance
+                || Math.abs(dy) < VERTICAL_BIAS * Math.abs(dx)) {
             return Action.NONE;
         }
-        return direction < 0 ? Action.CLOSE : Action.EXPAND;
+        return mSwipeDirection < 0 ? Action.CLOSE : Action.EXPAND;
     }
 
     Action onTapUp(long time, int x, int y, boolean singleEnabled, boolean doubleEnabled) {
@@ -83,6 +72,6 @@ final class MomentHandleGesture {
     void cancel() {
         mLastTapUp = -1;
         mTapCandidate = false;
-        mFlingDirection = 0;
+        mSwipeDirection = 0;
     }
 }
